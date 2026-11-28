@@ -191,7 +191,8 @@ def draw_matches(image0, image1, kpts0, kpts1, matches, scores, path):
         cv2.line(canvas, p0, p1, color, 1, cv2.LINE_AA)
         cv2.circle(canvas, p0, 2, color, -1, cv2.LINE_AA)
         cv2.circle(canvas, p1, 2, color, -1, cv2.LINE_AA)
-    cv2.imwrite(str(path), canvas)
+    if not cv2.imwrite(str(path), canvas):
+        raise OSError(f"Could not write matches to {path}")
     print(f"Saved the matches to {path}")
 
 
