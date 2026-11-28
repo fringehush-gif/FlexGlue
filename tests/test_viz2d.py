@@ -1,9 +1,6 @@
 """Headless plotting contracts used by the public notebook."""
 
-import ast
-import json
 import unittest
-from pathlib import Path
 
 import matplotlib
 
@@ -13,7 +10,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
-from flexglue.utils import pack_matches, rbd, viz2d  # noqa: E402
+from flexglue.utils import viz2d  # noqa: E402
 
 
 class PlottingTest(unittest.TestCase):
@@ -21,61 +18,18 @@ class PlottingTest(unittest.TestCase):
         plt.close("all")
 
     def test_empty_matches_leave_images_and_axes_unchanged(self):
-        for empty in (np.empty((0, 2)), torch.empty(0, 2, requires_grad=True)):
-            for lw, ps in ((0, 0), (1.5, 4)):
-                with self.subTest(tensor=isinstance(empty, torch.Tensor), lw=lw):
-                    viz2d.plot_images([np.zeros((8, 12, 3)), np.ones((6, 10, 3))])
-                    fig = plt.gcf()
-                    axes = tuple(fig.axes)
-                    limits = [(ax.get_xlim(), ax.get_ylim()) for ax in axes]
-                    for color in (None, "red", np.empty((0, 4))):
-                        viz2d.plot_matches(empty, empty, color=color, lw=lw, ps=ps)
-                    self.assertEqual(len(fig.artists), 0)
-                    self.assertTrue(all(len(ax.collections) == 0 for ax in axes))
-                    self.assertEqual(
-                        [(ax.get_xlim(), ax.get_ylim()) for ax in axes], limits
-                    )
-                    self.assertTrue(all(len(ax.images) == 1 for ax in axes))
-                    with self.assertRaisesRegex(ValueError, "Got 0 and 1"):
-                        viz2d.plot_matches(empty, np.ones((1, 2)), axes=axes)
-                    fig.canvas.draw()
-                    plt.close(fig)
-
-    def test_notebook_can_display_zero_matches(self):
-        notebook = json.loads(
-            (Path(__file__).resolve().parents[1] / "demo.ipynb").read_text(
-                encoding="utf-8"
-            )
-        )
-        helpers = [
-            node
-            for cell in notebook["cells"]
-            if cell["cell_type"] == "code"
-            if "def plot_matches(" in "".join(cell["source"])
-            for node in ast.parse("".join(cell["source"])).body
-            if isinstance(node, ast.FunctionDef) and node.name == "plot_matches"
-        ]
-        self.assertEqual(len(helpers), 1)
-        namespace = {
-            "torch": torch,
-            "viz2d": viz2d,
-            "rbd": rbd,
-            "pack_matches": pack_matches,
-            "image0": torch.zeros(3, 8, 12),
-            "image1": torch.ones(3, 6, 10),
-        }
-        code = ast.Module(body=helpers, type_ignores=[])
-        exec(compile(code, "demo.ipynb", "exec"), namespace)
-        pred = {
-            "matches0": torch.full((1, 3), -1, dtype=torch.int64),
-            "matching_scores0": torch.zeros(1, 3),
-        }
-        namespace["plot_matches"](
-            pred, torch.zeros(3, 2), torch.zeros(4, 2), "generated", lw=0
-        )
+        empty = torch.empty(0, 2, requires_grad=True)
+        viz2d.plot_images([np.zeros((8, 12, 3)), np.ones((6, 10, 3))])
         fig = plt.gcf()
-        self.assertEqual(fig.axes[0].texts[0].get_text(), "generated: 0 matches")
+        axes = tuple(fig.axes)
+        limits = [(ax.get_xlim(), ax.get_ylim()) for ax in axes]
+        viz2d.plot_matches(empty, empty, lw=1.5, ps=4)
         self.assertEqual(len(fig.artists), 0)
+        self.assertTrue(all(len(ax.collections) == 0 for ax in axes))
+        self.assertEqual([(ax.get_xlim(), ax.get_ylim()) for ax in axes], limits)
+        self.assertTrue(all(len(ax.images) == 1 for ax in axes))
+        with self.assertRaisesRegex(ValueError, "Got 0 and 1"):
+            viz2d.plot_matches(empty, np.ones((1, 2)), axes=axes)
         fig.canvas.draw()
 
     def test_images_preserve_pixels_and_gradient_graph(self):

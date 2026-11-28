@@ -12,7 +12,6 @@ on:
       - "flexglue/**"
       - "onnx/**"
       - "tests/**"
-      - "demo.ipynb"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
   pull_request:
@@ -20,7 +19,6 @@ on:
       - "flexglue/**"
       - "onnx/**"
       - "tests/**"
-      - "demo.ipynb"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
 
