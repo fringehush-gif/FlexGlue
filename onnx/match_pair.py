@@ -93,7 +93,7 @@ def detect_keypoints(image: np.ndarray, num_keypoints: int) -> np.ndarray:
     keypoints = cv2.SIFT_create(nfeatures=num_keypoints).detect(gray, None)
     keypoints = sorted(keypoints, key=lambda k: -k.response)
     # OpenCV returns a location once per dominant orientation: deduplicate.
-    points = np.array([k.pt for k in keypoints], dtype=np.float32)
+    points = np.array([k.pt for k in keypoints], dtype=np.float32).reshape(-1, 2)
     _, first = np.unique(points, axis=0, return_index=True)
     points = points[np.sort(first)][:num_keypoints]
     # OpenCV puts the center of the top-left pixel at (0, 0), FlexGlue at (0.5, 0.5).
