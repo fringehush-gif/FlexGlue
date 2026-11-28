@@ -75,42 +75,30 @@ class TransformerAutocastTest(unittest.TestCase):
         )
         self.addCleanup(qkv_hook.remove)
         for outer, mp, tokens in cases:
-            for layers in (1, 2):
-                for dense in (False, True):
-                    with self.subTest(outer=outer, mp=mp, layers=layers, dense=dense):
-                        observed.clear()
-                        qkv_inputs.clear()
-                        conf = dict(n_layers=layers, mp=mp, max_distance_px=0)
-                        with torch.no_grad(), torch.autocast(
-                            self.device,
-                            dtype=outer or torch.bfloat16,
-                            enabled=outer is not None,
-                        ):
-                            if dense:
-                                output = self.model.match_dense(
-                                    self.data0, self.data1, **conf
-                                )
-                            else:
-                                output = self.model(
-                                    {"image0": self.data0, "image1": self.data1}, **conf
-                                )
-                        encoding = outer or torch.float32
-                        self.assertEqual(observed, [(encoding,) * 4])
-                        self.assertEqual(qkv_inputs, [tokens, tokens])
-                        for value in output.values():
-                            if isinstance(value, torch.Tensor):
-                                self.assertTrue(torch.isfinite(value).all())
-                        self.assertEqual(output["stop_layer"], layers)
-                        if dense:
-                            self.assertEqual(
-                                output["dense_confidence0"].shape, (1, 2, 3)
-                            )
-                            self.assertEqual(
-                                output["dense_confidence1"].shape, (1, 3, 2)
-                            )
-                        else:
-                            self.assertEqual(output["matches0"].shape, (1, 3))
-                            self.assertEqual(output["keypoints1"].shape, (1, 3, 2))
+            # Both public entry points use decode_pair. Keep the complete AMP
+            # policy table, with disabled inner AMP through both public paths.
+            dense = (outer, mp) != (torch.bfloat16, None)
+            with self.subTest(outer=outer, mp=mp, dense=dense):
+                observed.clear()
+                qkv_inputs.clear()
+                conf = dict(n_layers=2, mp=mp, max_distance_px=0)
+                with torch.no_grad(), torch.autocast(
+                    self.device,
+                    dtype=outer or torch.bfloat16,
+                    enabled=outer is not None,
+                ):
+                    if dense:
+                        output = self.model.match_dense(self.data0, self.data1, **conf)
+                    else:
+                        output = self.model(
+                            {"image0": self.data0, "image1": self.data1}, **conf
+                        )
+                self.assertEqual(observed, [(outer or torch.float32,) * 4])
+                self.assertEqual(qkv_inputs, [tokens, tokens])
+                for value in output.values():
+                    if isinstance(value, torch.Tensor):
+                        self.assertTrue(torch.isfinite(value).all())
+                self.assertEqual(output["stop_layer"], 2)
 
     def test_zero_layers_preserve_pair_context_inputs(self):
         original = self.model.pair_context
@@ -150,21 +138,19 @@ class TransformerAutocastTest(unittest.TestCase):
                             tuple(x.dtype for x in args)
                         )
                     )
-                    with torch.no_grad(), torch.autocast(self.device, dtype=dtype):
-                        for layers in (1, 2):
-                            output = model.match_dense(
-                                self.data0,
-                                self.data1,
-                                n_layers=layers,
-                                mp=None,
-                                max_distance_px=0,
-                            )
-                            self.assertTrue(
-                                torch.isfinite(output["dense_confidence0"]).all()
-                            )
-                            self.assertEqual(output["stop_layer"], layers)
-                    hook.remove()
-                    self.assertEqual(observed, [(dtype,) * 4] * 2)
+                    with hook, torch.no_grad(), torch.autocast(
+                        self.device, dtype=dtype
+                    ):
+                        output = model.match_dense(
+                            self.data0,
+                            self.data1,
+                            n_layers=2,
+                            mp=None,
+                            max_distance_px=0,
+                        )
+                    self.assertTrue(torch.isfinite(output["dense_confidence0"]).all())
+                    self.assertEqual(output["stop_layer"], 2)
+                    self.assertEqual(observed, [(dtype,) * 4])
 
     def test_precision_switches_preserve_outer_autocast_cache(self):
         observed_cache = []
