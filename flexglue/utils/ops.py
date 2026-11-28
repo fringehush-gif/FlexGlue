@@ -198,9 +198,17 @@ def lattice_kde(
         *[torch.arange(2, device=points.device)] * d
     ).reshape(-1, d)
     strides = size ** torch.arange(d - 1, -1, -1, device=points.device)
-    idx = ((base[:, :, None] + corners) * strides).sum(-1).flatten(1)  # (B, N * 2^d)
-    tent = torch.where(corners.bool(), frac[:, :, None], 1 - frac[:, :, None]).prod(-1)
-    lattice = u.new_zeros(b, size**d)
+    point_idx = (base * strides).sum(-1)
+    corner_idx = (corners * strides).sum(-1)
+    del u, base, strides
+    # Finish the native tent product before expanding the corner addresses.
+    factors = torch.where(corners.bool(), frac[:, :, None], 1 - frac[:, :, None])
+    del frac, corners
+    tent = factors.prod(-1)
+    del factors
+    idx = (point_idx[..., None] + corner_idx).flatten(1)  # (B, N * 2^d)
+    del point_idx, corner_idx
+    lattice = tent.new_zeros(b, size**d)
     lattice.scatter_add_(1, idx, (tent * weights[..., None].float()).flatten(1))
     # splat and read tents add pitch^2 / 6 each
     k = torch.arange(-r, r + 1, device=points.device, dtype=lattice.dtype) * pitch
@@ -208,10 +216,16 @@ def lattice_kde(
     lattice = lattice.view(b, *[size] * d)
     for dim in range(1, d + 1):
         x = lattice.movedim(dim, -1)
-        x = F.conv1d(x.reshape(-1, 1, size), kernel, padding=r).view(x.shape)
-        lattice = x.movedim(-1, dim)
+        shape = x.shape
+        x = x.reshape(-1, 1, size)
+        # Retire the old layout before the convolution allocates its workspace.
+        del lattice
+        lattice = F.conv1d(x, kernel, padding=r).view(shape).movedim(-1, dim)
+        del x
     lattice = lattice.reshape(b, -1)
-    return (lattice.gather(1, idx).view_as(tent) * tent).sum(-1)
+    values = lattice.gather(1, idx).view_as(tent)
+    del lattice, idx
+    return (values * tent).sum(-1)
 
 
 def kde_weights(
@@ -225,8 +239,9 @@ def kde_weights(
 ) -> torch.Tensor:
     """RoMa v2's balanced sampling weights (B, N) of the valid (score > 0) cells."""
     valid = (scores > 0).float()
-    pool = valid.sum(1).clamp(max=expansion * num_samples)
-    scale = pool / valid.sum(1).clamp_min(1)  # density in samples of RoMa's pool
+    count = valid.sum(1)
+    pool = count.clamp(max=expansion * num_samples)
+    scale = pool / count.clamp_min(1)  # density in samples of RoMa's pool
     min_support = (min_density * pool)[:, None]  # RoMa: 10 of a 4 x 5000 pool
     points = []
     for i, grid in enumerate((dense_p2d0_n1, dense_p2d1_n0)):
