@@ -10,7 +10,9 @@ def load_state_dict(weights: str, prefix: str) -> dict:
     if Path(weights).exists():
         state_dict = torch.load(weights, map_location="cpu", weights_only=True)
     else:
-        state_dict = torch.hub.load_state_dict_from_url(weights, map_location="cpu")
+        state_dict = torch.hub.load_state_dict_from_url(
+            weights, map_location="cpu", weights_only=True
+        )
     state_dict = {
         k[len(prefix) :]: v for k, v in state_dict.items() if k.startswith(prefix)
     }
