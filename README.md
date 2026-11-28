@@ -292,16 +292,17 @@ Batching has a few requirements:
 
 </details>
 
+Both sides must have matching spatial feature grids at each refinement stride,
+including when caches are supplied. Unequal grids now raise ValueError instead
+of applying ambiguous pixel units. Use a fixed (height, width) refine_resize for
+image extraction, or rebuild both supplied caches on matching grids.
+
 Selected extraction can skip hooks on unused later layers. Custom `extract`
 overrides and feature forwards still run in full, then their outputs are filtered
 to the required strides. Replacement refiners need an `extract_selected` method
 to use the option.
 Supplied `fine_features` bypass extraction and need stride 1 plus every
 configured stride. A selected cache may lack levels required by another refiner.
-Both sides must have matching spatial feature grids at each refinement stride,
-including when caches are supplied. Unequal grids now raise ValueError instead
-of applying ambiguous pixel units. Use a fixed (height, width) refine_resize for
-image extraction, or rebuild both supplied caches on matching grids.
 
 For repeated images, reuse the existing `fine_features` input. Compiled feature
 outputs can be overwritten by later graph generations: clone each image's
