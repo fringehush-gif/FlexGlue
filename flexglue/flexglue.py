@@ -45,6 +45,7 @@ class FlexGlue(nn.Module):
         "mp": "float16",  # transformer dtype: float16, bfloat16 or None (fp32)
         "describe": True,  # build a DINOv3Descriptor for inputs without features
         "rgb8_backend": "torch",  # eager default
+        "rgb8_host_sampling": False,  # opt in to CPU lattice selection
         "describe_resize": (512, 512),  # descriptor input, as refine_resize
         "refine": False,  # refine with RoMa v2's dense refiners
         "refine_resize": (512, 512),  # refiner input, int: long side, (h, w): squash
@@ -73,6 +74,8 @@ class FlexGlue(nn.Module):
         self.conf = conf = SimpleNamespace(**{**self.default_conf, **conf})
         if conf.rgb8_backend not in (None, "torch"):
             raise ValueError("rgb8_backend must be None or 'torch'.")
+        if not isinstance(conf.rgb8_host_sampling, bool):
+            raise ValueError("rgb8_host_sampling must be a bool.")
         d, h = conf.descriptor_dim, conf.num_heads
         self.input_proj = nn.Linear(conf.input_dim, d)
         self.posenc = LearnableFourierPositionalEncoding(2, d // h)
@@ -304,6 +307,7 @@ class FlexGlue(nn.Module):
                             {
                                 "image": image,
                                 "rgb8_backend": conf.rgb8_backend,
+                                "rgb8_host_sampling": conf.rgb8_host_sampling,
                             },
                             resize=conf.describe_resize,
                         )
@@ -764,6 +768,8 @@ class FlexGlue(nn.Module):
         c = SimpleNamespace(**{**vars(self.conf), **conf})
         if c.rgb8_backend not in (None, "torch"):
             raise ValueError("rgb8_backend must be None or 'torch'.")
+        if not isinstance(c.rgb8_host_sampling, bool):
+            raise ValueError("rgb8_host_sampling must be a bool.")
         if not 0 <= c.n_layers <= self.conf.n_layers:
             raise ValueError(f"n_layers must be in [0, {self.conf.n_layers}].")
         if c.n_layers not in self.loaded_heads:
