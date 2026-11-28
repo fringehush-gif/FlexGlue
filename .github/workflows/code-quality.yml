@@ -5,6 +5,7 @@ on:
       - main
     paths:
       - '**.py'
+      - 'demo.ipynb'
   pull_request:
     types: [ assigned, opened, synchronize, reopened ]
 jobs:
@@ -21,3 +22,5 @@ jobs:
       - run: python -m black . --check --diff
       - run: python -m isort . --check-only --diff
       - run: python -m flake8 .
+      - name: Check demo startup
+        run: python -m unittest discover -s tests -p test_demo_startup.py -v
