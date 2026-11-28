@@ -291,6 +291,11 @@ Batching has a few requirements:
 
 </details>
 
+Both sides must have matching spatial feature grids at each refinement stride,
+including when caches are supplied. Unequal grids now raise ValueError instead
+of applying ambiguous pixel units. Use a fixed (height, width) refine_resize for
+image extraction, or rebuild both supplied caches on matching grids.
+
 The default values give a good trade-off between speed and accuracy. For increased efficiency, use fewer layers to linearly reduce run time:
 ```python
 matcher = FlexGlue(n_layers=6)
