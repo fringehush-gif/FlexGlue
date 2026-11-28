@@ -12,12 +12,14 @@ on:
       - "flexglue/**"
       - "onnx/**"
       - "requirements.txt"
+      - "tests/test_compile_support.py"
       - ".github/workflows/onnx_export.yml"
   pull_request:
     paths:
       - "flexglue/**"
       - "onnx/**"
       - "requirements.txt"
+      - "tests/test_compile_support.py"
       - ".github/workflows/onnx_export.yml"
 
 concurrency:
@@ -28,6 +30,8 @@ jobs:
   export-and-check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      ORT_DISABLE_TELEMETRY: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -44,6 +48,9 @@ jobs:
           python -m pip install numpy opencv-python-headless \
             onnx==1.23.2 onnxscript==0.7.2 onnxruntime==1.23.2
           python -m pip install --no-deps -e .
+
+      - name: Check compile capability and dispatch
+        run: python -m unittest discover -s tests -p test_compile_support.py -v
 
       - name: Cache the weights
         uses: actions/cache@v4
