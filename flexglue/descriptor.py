@@ -105,6 +105,7 @@ class DINOv3Descriptor(nn.Module):
     default_conf = {
         "resize": (512, 512),  # int: long side, aspect kept, (h, w): squashed
         "describe": True,  # layer-0 descriptors at the keypoints, if there are any
+        "mp": None,  # None: fp32; "float16": resident half backbone and feature head
         "weights": WEIGHTS_URL,
     }
     edge_divisible_by = 32  # backbone stride
@@ -112,6 +113,8 @@ class DINOv3Descriptor(nn.Module):
     def __init__(self, **conf) -> None:
         super().__init__()
         self.conf = conf = SimpleNamespace(**{**self.default_conf, **conf})
+        if conf.mp not in (None, "float16"):
+            raise ValueError("descriptor mp must be None or 'float16'.")
         pp.check_resize(conf.resize, self.edge_divisible_by)
         self.backbone = ConvNeXt()
         self.head = LinearConvHead()
@@ -128,6 +131,9 @@ class DINOv3Descriptor(nn.Module):
         descriptor_head = sub("descriptor_head.")
         self.descriptor_head = nn.Linear(*descriptor_head["weight"].shape[::-1])
         self.descriptor_head.load_state_dict(descriptor_head)
+        if conf.mp == "float16":
+            self.backbone.half()
+            self.head.half()
 
     def forward(self, data: dict, resize: Optional[pp.Resize] = None) -> dict:
         """Features of data["image"] (Images), descriptors at data["keypoints"]."""
@@ -144,7 +150,13 @@ class DINOv3Descriptor(nn.Module):
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """Dense features (B, C, h / 8, w / 8) of images already at the input size."""
-        return self.head(self.backbone((x - self.mean) / self.std))
+        normalized = (x - self.mean) / self.std
+        if self.conf.mp == "float16":
+            normalized = normalized.to(next(self.backbone.parameters()).dtype)
+        features = self.head(self.backbone(normalized))
+        if self.conf.mp == "float16":
+            features = features.to(self.descriptor_head.weight.dtype)
+        return features
 
     def preprocess(
         self, img: pp.Images, resize: Optional[pp.Resize] = None
