@@ -29,25 +29,15 @@ from references import correlation_control, legacy_lattice_kde, selected_root_co
 HERE = Path(__file__).resolve().parent
 FIXTURE_SHA = "524a5aa6d202da43aaf47d0a614b54e2ff9d9583861025fb555253c7ac103322"
 PROFILES = {
-    19: ("kde", None, False, False, "6d7b24d23b051ffcc37a37c326eba25f57a6d949"),
-    22: ("readout", "native", False, False, "91d0aea051a84e5ea500d192d6af9f0decb1b9b6"),
-    23: (
-        "readout",
-        "promoted",
-        False,
-        False,
-        "a62db4d54f5eaec0d812616993d2fef16e2dcb64",
-    ),
-    24: (
-        "readout",
-        "promoted",
-        True,
-        False,
-        "d801d271920f64953f071f6fe735424aca2875b0",
-    ),
-    25: ("refiner", None, False, False, "0aae87fdd1ea30434cb4c9b1c6af78ca1c60b7f7"),
-    26: ("refiner", None, True, False, "15aa1c6007f9384a21e0524b62791b41a452c1f2"),
-    36: ("covariance", None, False, True, "1d98a6fb9f12ba8e1102261d4f8765ef5cf1baa8"),
+    19: ("kde", None, False, "5f154fb31d061b38c0686b992a08af32f0f52f2c"),
+    74: ("kde", None, False, "0e1dd5c128eeca125add461669f8eef6169d90b8"),
+    75: ("endpoints", None, False, "50414e98d7517ac433c5bcead498079fa6776402"),
+    22: ("readout", "native", False, "95f8a2c62107c4366456f548c0f29decec809f71"),
+    23: ("readout", "promoted", False, "90b86dc2a7b8ea716dabae7083afff235beaac4b"),
+    24: ("readout", "promoted", True, "2cf92b6e4c0b2fc7a09c51e66bb0c1b41ad17359"),
+    25: ("features", None, False, "b0982301b43a69064d1819a6e5a8a6a80b9f40ee"),
+    26: ("refiner", None, True, "3096a3aa292a3c5b539b9157f4f375673741b265"),
+    36: ("covariance", None, False, "1d98a6fb9f12ba8e1102261d4f8765ef5cf1baa8"),
 }
 
 
@@ -116,7 +106,7 @@ def maintained(repo, filename, selection):
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     assert (
         result.testsRun > 0 and result.wasSuccessful() and not result.skipped
-    ), "Required CUDA tests failed or skipped"
+    ), "Required maintained tests failed or skipped"
     return {
         "file": filename,
         "selection": selection,
@@ -287,7 +277,6 @@ def readout(args):
 
 
 def kde(args):
-    from flexglue import FlexGlue
     from flexglue.utils import ops
 
     torch.manual_seed(841)
@@ -335,41 +324,93 @@ def kde(args):
                 "max_abs_difference": compare(*values),
             }
         )
+    return {"helper_gradients": rows, **sampling(args)}
 
-    module = test_module(args.repo, "test_sample_endpoint_lifetime.py")
+
+def sampling(args):
+    from flexglue import FlexGlue
+    from flexglue.utils import ops
+
+    reference = (
+        test_module(args.repo, "test_sample_endpoint_lifetime.py").reference
+        if args.case == "endpoints"
+        else None
+    )
     torch.manual_seed(104)
-    pred, data = module.inputs(((5, 7), (7, 5)), batch=1)
+    # Keep the original seeded consumer fixture independent of test-file ownership.
+    pred, data = {}, []
+    for i, (h, w) in enumerate(((5, 7), (7, 5))):
+        target = torch.randn(1, h, w, 2, dtype=torch.float32)
+        pred[f"dense_p2d{i}_i{1-i}"] = target
+        pred[f"dense_p2d{i}_n{1-i}"] = target.clamp(-1, 1)
+        pred[f"dense_confidence{i}"] = torch.rand(1, h, w, dtype=torch.float32)
+        data.append({"image_size": torch.tensor([[1537, 1023]], dtype=torch.float32)})
     pred, data = map_tensors((pred, data), lambda x: x.to(args.device))
     saved = map_tensors((pred, data), lambda x: x.clone())
     conf = SimpleNamespace(kde_balance=True, max_num_samples=31, filter_threshold=0.1)
     values = []
+    controls = ["actual", "legacy-kde"]
+    if reference is not None:
+        controls.append("full-materialization")
     deterministic = torch.are_deterministic_algorithms_enabled()
     try:
         torch.use_deterministic_algorithms(True)
-        for control in (False, True):
+        for control in controls:
             torch.manual_seed(104)
             context = (
                 patch.object(ops, "lattice_kde", legacy_lattice_kde)
-                if control
+                if control == "legacy-kde"
                 else nullcontext()
             )
             with context, torch.inference_mode():
-                out = FlexGlue.sample_matches(None, pred, *data, conf)
+                out = (
+                    reference(pred, *data, conf)
+                    if control == "full-materialization"
+                    else FlexGlue.sample_matches(None, pred, *data, conf)
+                )
             rng = [torch.get_rng_state()]
             if args.device == "cuda":
                 rng.append(torch.cuda.get_rng_state())
             values.append((out, rng))
-        compare(*values, rtol=0, atol=0)
+        for control in values[1:]:
+            compare(values[0], control, rtol=0, atol=0)
         compare((pred, data), saved, rtol=0, atol=0)
         retained = int((values[0][0]["matches0"] >= 0).sum())
         assert retained > 0
     finally:
         torch.use_deterministic_algorithms(deterministic)
     return {
-        "helper_gradients": rows,
         "seeded_sampler_outputs_rng_exact": True,
+        "controls": controls,
         "retained_matches": retained,
         "scatter_mode": "deterministic; default-scatter variability is separate",
+    }
+
+
+def features(args):
+    from flexglue import refiner as module
+
+    if args.device == "cuda":
+        compiled_forward = require_compilation(module.VGG19BN.forward)
+        with patch.multiple(
+            module.VGG19BN, forward=compiled_forward, _stock_forward=compiled_forward
+        ):
+            result = maintained(
+                args.repo,
+                "test_refiner_features.py",
+                "SelectedFeaturesTest."
+                "test_owned_compiled_features_survive_pair_generations",
+            )
+    else:
+        result = maintained(
+            args.repo,
+            "test_refiner_features.py",
+            "SelectedFeaturesTest."
+            "test_selected_respects_custom_and_compiled_feature_forwards",
+        )
+    return {
+        "maintained_feature_test": result,
+        "compiled_cuda_cache_qualified": args.device == "cuda",
     }
 
 
@@ -439,18 +480,6 @@ def refiner(args):
     fused_consumers = []
     tests = []
     if args.device == "cuda":
-        compiled_forward = require_compilation(module.VGG19BN.forward)
-        with patch.multiple(
-            module.VGG19BN, forward=compiled_forward, _stock_forward=compiled_forward
-        ):
-            tests.append(
-                maintained(
-                    args.repo,
-                    "test_refiner_features.py",
-                    "SelectedFeaturesTest."
-                    "test_owned_compiled_features_survive_pair_generations",
-                )
-            )
         if args.triton:
             from flexglue.utils import correlation_triton
 
@@ -572,12 +601,8 @@ def main():
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    args.case, args.precision, args.triton, args.compile, pinned = PROFILES[args.pr]
-    triton_required = (
-        args.triton
-        or args.case == "refiner"
-        or (args.case == "covariance" and args.compile)
-    )
+    args.case, args.precision, args.triton, pinned = PROFILES[args.pr]
+    triton_required = args.triton or args.case in ("features", "covariance")
     expected_head = args.expected_head or pinned
     args.repo = args.repo.resolve()
     report = {
@@ -684,6 +709,8 @@ def main():
         report["evidence"] = {
             "readout": readout,
             "kde": kde,
+            "endpoints": sampling,
+            "features": features,
             "refiner": refiner,
             "covariance": covariance,
         }[args.case](args)
@@ -692,9 +719,7 @@ def main():
                 assert (
                     Path(module.__file__).resolve().is_relative_to(args.repo)
                 ), f"Wrong source origin: {name}"
-        report["cuda_qualified"] = args.device == "cuda" and (
-            args.case != "covariance" or args.compile
-        )
+        report["cuda_qualified"] = args.device == "cuda"
         report["status"] = (
             "passed"
             if report["cuda_qualified"]

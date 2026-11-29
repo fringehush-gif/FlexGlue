@@ -1,156 +1,101 @@
 # FlexGlue: local GPU handoff
 
-Prepared 21 November 2026. Start with this page, the adjacent `tools/local_gpu/`
-directory, and the current PR bodies. No earlier artifact archive is required.
+Updated 29 November 2026. This guide and `tools/local_gpu/` bind the existing
+correctness gates to their current fork review owners. The ownership refresh was
+checked on CPU only. It clears no CUDA, quality or performance hold.
 
 [Current local GPU queue](https://github.com/fringehush-gif/FlexGlue/pulls?q=is%3Apr+is%3Aopen+label%3Aneeds-local-gpu)
 
-## What changed while this workstation was offline
+## Use the existing working environment
 
-- Current review owners replace closed aggregate PRs **#10/#13/#14/#15/#16/#28**.
-  Follow the stacks below; do not replay those older bundles.
-- **#50 is closed into #12 / existing upstream #26.** Its singleton-resize behavior
-  already existed there. The stronger regression now lives in the existing test
-  file; 13 maintained methods passed. The older measurements remain evidence for
-  that optimization, not an additional gain over #12.
-- **#27 → #31 → #32 → #33** now has current parent ancestry throughout. The final
-  maintenance changes tests only: copied descriptors retain their default
-  precision setting, CUDA comparisons require complete outputs, and the RGB8
-  fixture supplies generated weights through the real checkpoint reader.
-- **#17 → #44** now explicitly stacks the distance-bound fix and dense-cycle
-  optimization. Its regression exercises real geometry rather than a helper mock.
-- Existing upstream **#29** and fork **#27** have identical complete trees. The
-  unused export helper is removed; the required `mp=None` fixture setting remains.
-- **#42** now supplies that same default in its image-size fixture. The combined
-  checkpoint/RGB8/image-size diagnostic suite passes 105 CPU methods, with 22
-  device or optional methods skipped. This is no new GPU or performance result.
-- Fork `main` remains a separate, older integration line. **#21/#34/#35/#37** retain
-  main-target CI/backport work. **#45** remains a small independent entmax
-  correctness proposal overlapping the readout family. Do not apply it twice.
-- **Twelve obsolete branches were removed** after checking all active fork and
-  upstream heads and bases. Eleven closed PR histories retain the exact former
-  commits; the old base is already in `main` ancestry. The seven GPU profiles
-  below identify the maintained review heads.
-- **No new upstream PRs.** Keep existing review units small; update an existing
-  upstream counterpart where appropriate. Use the current review owners above.
+Use the previously working WSL CUDA/Triton environment and Linux filesystem.
+Record the actual GPU, driver, Python, Torch, CUDA runtime and Triton versions.
+This handoff requires no driver or package upgrade. Select an idle GPU explicitly
+and record `CUDA_VISIBLE_DEVICES` if set. Do not run Python with `-O`.
 
-## First: use the existing working environment
-
-Start in the previously working WSL CUDA/Triton environment on the RTX 3080 Ti.
-Use the WSL Linux filesystem for checkouts and results. Record the actual GPU,
-driver, Python, Torch, CUDA runtime and Triton versions; do not infer them from
-old receipts. No driver or package upgrade is required by this handoff. Resolve
-missing dependencies deliberately without replacing a working Torch build.
-
-~~~bash
+```sh
 nvidia-smi
 python -c 'import sys, torch, triton; print(sys.version); print("Torch", torch.__version__, "CUDA", torch.version.cuda, "Triton", triton.__version__); print("CUDA available", torch.cuda.is_available()); print(torch.cuda.get_device_name(0))'
-~~~
+```
 
-Use an idle, explicitly selected GPU. Record `CUDA_VISIBLE_DEVICES` if set.
-Do not run with `python -O`; qualification requires assertions.
+## Four families, nine owning heads
 
-## Make clean, separate target worktrees
+| Family | Fork PR and pinned head prefix | Owning gate |
+| --- | --- | --- |
+| Sampling | #19 `5f154fb31d06` | Native lattice tent/blur arithmetic, gradients and seeded actual-sampler output/RNG parity. |
+| Sampling | #74 `0e1dd5c128ee` | Same helper and actual-sampler contracts with delayed address storage; child of #19. |
+| Sampling | #75 `50414e98d751` | Delayed endpoint materialization, seeded full-output/RNG parity against the legacy KDE and full-materialization controls. Independent of #19/#74. |
+| Readout | #22 `95f8a2c62107` | Native selected-root differentiation and recovered BF16 actual-head fixture; child of correctness owner #45. |
+| Readout | #23 `90b86dc2a7b8` | FP16/BF16-to-FP32 policy and original FP16 CUDA failure regression; child of #22. |
+| Readout | #24 `2cf92b6e4c0b` | Eligible Triton launch, rectangular exact-512 fixture and fallback/gradient/compiled delegation; child of #23. |
+| Refinement | #25 `b0982301b43a` | Actual compiled selected-feature cache across pair generations; child of grid owner #57. |
+| Refinement | #26 `3096a3aa292a` | Native/fused/fallback correlation, actual eight-block consumers and gradients; child of lifetime owner #58. |
+| Covariance | #36 `1d98a6fb9f12` | Stored FP32 precision inversion, actual two-stage consumer and fullgraph-compiled forward; separate fork-main line. |
 
-The maintenance checkout supplies the runner; each target PR supplies its own
-production code and maintained tests. Use one process per target checkout.
-Preserve existing local work. Inspect it first; do not reset, clean or overwrite it.
-Choose a new empty run directory and replace the two example paths below.
+#26 no longer owns selected-feature extraction or its tests. Run #25 for that
+gate. Keep the three readout results separate: promoted #24 cannot qualify
+#22's native BF16 arithmetic. These are review families, not a combined runtime.
 
-~~~bash
+## Create clean target worktrees and run
+
+The tooling checkout supplies the runner; each target supplies its own source
+and maintained tests. Inspect existing work and choose a new empty run directory.
+Do not reset, clean or overwrite another checkout. Replace these example paths:
+
+```sh
 set -e
 flexglue_repo=/path/to/your/FlexGlue
-flexglue_runs=/path/to/new/flexglue-local-20261121
+flexglue_runs=/path/to/new/flexglue-local-20261129
 git -C "$flexglue_repo" status --short
 git -C "$flexglue_repo" worktree list
 mkdir -p "$flexglue_runs/results"
 git -C "$flexglue_repo" fetch --no-tags https://github.com/fringehush-gif/FlexGlue.git refs/heads/codex/local-gpu-handoff-20261121
 git -C "$flexglue_repo" worktree add --detach "$flexglue_runs/tooling" FETCH_HEAD
 flexglue_runner="$flexglue_runs/tooling/tools/local_gpu/qualify.py"
-for flexglue_pr in 19 22 23 24 25 26 36; do
+for flexglue_pr in 19 74 75 22 23 24 25 26 36; do
   git -C "$flexglue_repo" fetch --no-tags https://github.com/fringehush-gif/FlexGlue.git "pull/$flexglue_pr/head"
   git -C "$flexglue_repo" worktree add --detach "$flexglue_runs/pr$flexglue_pr" FETCH_HEAD
 done
 nvidia-smi > "$flexglue_runs/results/nvidia-smi.txt"
-~~~
-
-The explicit fork URL prevents fetching an unrelated upstream PR with the same
-number. `PROFILES` in `qualify.py` pins full reviewed commits. A changed live head
-must be reviewed before using `--expected-head`; do not bypass a mismatch merely
-to make the run pass. Keep executable edits in reviewed commits, not dirty trees.
-
-## Four campaigns, seven review heads
-
-| Order | PR / pinned head prefix | Required question |
-| --- | --- | --- |
-| 1 | #19 `6d7b24d23b05` | CUDA KDE with native tent and blur arithmetic, delayed addresses, and seeded sampler input/RNG ownership. Deterministic correctness is separate from default-scatter variability. |
-| 2 | #22 `91d0aea051a8` | Native, unpromoted selected-root differentiation and the recovered BF16 actual-head fixture. |
-| 2 | #23 `a62db4d54f5e` | Separate FP16/BF16-to-FP32 policy, confidence behavior and the original FP16 CUDA failure regression. |
-| 2 | #24 `d801d271920f` | Readout stack plus actual eligible Triton launch, rectangular exact-512 fixture and fallback/gradient/compiled delegation. |
-| 3 | #25 `0aae87fdd1ea` | Native refiner reduction layout through actual consumers and gradients, including mixed precision and compiled feature-cache lifetime. |
-| 3 | #26 `15aa1c6007f9` | Native/fused/fallback refinement composition and actual Triton backend regressions. |
-| 4 | #36 `1d98a6fb9f12` | Stored FP32 precision inversion in maintained tests, actual two-stage consumer and fullgraph-compiled forward. |
-
-Run the profiles in that order, stopping to investigate a failure:
-
-~~~bash
-set -e
-for flexglue_pr in 19 22 23 24 25 26 36; do
+for flexglue_pr in 19 74 75 22 23 24 25 26 36; do
   python "$flexglue_runner" --pr "$flexglue_pr" \
     --repo "$flexglue_runs/pr$flexglue_pr" \
     --output "$flexglue_runs/results/pr$flexglue_pr.json" \
     > "$flexglue_runs/results/pr$flexglue_pr.log" 2>&1
 done
-~~~
+```
 
-CUDA is the default. Required backend tests must execute without skips. Missing
-CUDA/Triton, wrong source or dirty executable code does not count as qualification.
-Compiled-consumer checks require active Torch compilation, with Triton's CPU
-interpreter disabled for CUDA/Triton profiles.
-`--device cpu` is a harness smoke check only and cannot clear a GPU label. Read
-the JSON and log, not only the process exit code. A CPU smoke can exit successfully.
+The explicit fork URL avoids similarly numbered upstream PRs. `PROFILES` pins
+full reviewed commits. If a live head changed, stop and inspect its source and
+ownership before supplying a reviewed `--expected-head` replacement. Executable
+changes must be committed and reviewed. For CUDA qualification, the runner checks
+the real checkout root, clean executable source, import origins and source hashes.
 
-Share common checks within a family only after establishing source equivalence.
-Keep results for #22, #23 and #24 separately attributable: #24 inherits FP32
-promotion and cannot qualify #22's unpromoted BF16 arithmetic. Current complete
-stacks are **#17 → #44**, **#22 → #23 → #24**, **#25 → #26**, **#29 → #30**, and
-**#27 → #31 → #32 → #33**. These are review families, not instructions to combine
-all tips into a default runtime.
+CUDA is the default. Required tests must run with zero skips; compiled consumers
+must actually compile, and required Triton paths must launch with interpreter
+mode disabled. Read both JSON and logs. `--device cpu` runs a smoke only, including
+an existing custom/compiled-forward test for #25; it cannot qualify CUDA caches,
+kernels or labels. Share checks only after establishing source equivalence.
 
-## Inputs, measurements and remaining holds
+## Inputs, evidence and remaining holds
 
-The required runner uses generated inputs and model state. It needs **no external
-scene, downloaded checkpoint or pretrained model**. The bundled 1.84 MB BF16
-fixture preserves a recovered failure case independently of device RNG; its
-digest is checked and it is loaded with `weights_only=True`.
+The runner uses generated inputs and model state, with no downloaded checkpoint
+or scene. Its recovered BF16 fixture is retained byte-for-byte (1,839,042 bytes),
+verified by SHA256 and loaded with `weights_only=True`. `fixtures/README.json`
+records its provenance. The independent references and all numerical tolerances
+remain unchanged.
 
-Real-consumer timing and quality work is separate. Previous work used
-**Fountain-P11 at 1536 and 3072 px**, with `flexglue.pth`, `romav2.0.1.pt` and real
-image pairs. Those assets are optional for the generated gates. Follow the
-current checkout's README/loader for checkpoint provenance; an old experiment
-archive is unnecessary. Generated gates do not establish reconstruction quality.
+Real-checkpoint quality, default-scatter variability and performance remain
+separate gates. Measure a claimed benefit on the actual consumer with fixed
+inputs/settings, synchronized warmed runs, interleaved A/B and A/A controls.
+Distinguish active allocations, reserved memory, RSS and allocation volume.
+Do not transfer historical measurements to a new combined tree. The #24 AMD
+artifact proves offline gfx1100 compilation/linking only, not ROCm execution.
 
-After correctness, measure only the claims under consideration: FP32/FP16/BF16,
-same inputs/settings, synchronized warmed GPU runs, an A/A noise control and
-interleaved baseline/candidate runs. Distinguish allocated peak, reserved memory,
-process RSS and allocation volume. Do not attach historical figures to a new
-combined tree. Optional RGB8/Triton paths have mixed or adverse timing evidence;
-keep them optional and do not flip defaults based on a microbenchmark.
-
-**#36** passed the generated two-stage and compiled-forward CUDA checks. The
-separate learned-pair replay checks inversion of the stored precision at two
-corrected cells. See the PR for its measured timing and scope. **#47** tracks
-the independent CPU lifetime and latency investigation.
-
-## Return results and advance the PRs
-
-Attach concise results to the relevant existing PR: tested head and clean-source
-identity, hardware/software, command, executed/skipped counts, numerical outcome,
-and measured claims with their controls. Fix failures on the owning review unit
-and propagate shared fixes through its actual dependents.
-
-Remove `needs-local-gpu` only after the PR's stated required checks have evidence
-for its current production code, or demonstrated source-equivalent code. A runner
-pass covers its bounded fixtures, not every API/quality/performance decision.
-Keep downstream and upstream descriptions consistent.
-
+Return the tested head, clean-source identity, environment, command, executed and
+skipped counts, complete numerical results and any measured claim with controls.
+Keep existing GPU holds until their stated checks have evidence for the current
+source or a demonstrated equivalent. A runner pass covers its bounded fixtures,
+not every API, checkpoint-quality or performance decision. Keep this work on the
+fork. The [original handoff](https://github.com/fringehush-gif/FlexGlue/blob/755bcf249026fb21ccfc8793c633395943da351d/LOCAL_GPU_HANDOFF.md)
+retains the older campaign history and must not be treated as current ownership.
