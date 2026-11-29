@@ -11,12 +11,14 @@ on:
     paths:
       - "flexglue/**"
       - "onnx/**"
+      - "tests/test_descriptor_lifetimes.py"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
   pull_request:
     paths:
       - "flexglue/**"
       - "onnx/**"
+      - "tests/test_descriptor_lifetimes.py"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
 
@@ -28,6 +30,8 @@ jobs:
   export-and-check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      ORT_DISABLE_TELEMETRY: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -44,6 +48,9 @@ jobs:
           python -m pip install numpy opencv-python-headless \
             onnx==1.23.2 onnxscript==0.7.2 onnxruntime==1.23.2
           python -m pip install --no-deps -e .
+
+      - name: Check ConvNeXt lifetime contracts
+        run: python -m unittest discover -s tests -p test_descriptor_lifetimes.py -v
 
       - name: Cache the weights
         uses: actions/cache@v4
