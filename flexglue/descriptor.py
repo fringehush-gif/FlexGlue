@@ -96,6 +96,7 @@ class LinearConvHead(nn.Module):
             if c.shape[-2:] != (h, w):
                 c = F.interpolate(c, (h, w), mode="bilinear", align_corners=False)
             x = x + c
+            del c
         return self.out_norm(self.down(x + self.mlp(x)))
 
 
