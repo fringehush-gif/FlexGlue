@@ -344,7 +344,6 @@ class FusedCUDATest(unittest.TestCase):
                 64,
                 16,
                 48**0.5,
-                TORCH_ORDER=True,
                 enable_fp_fusion=True,
             )
             self.assertTrue(
