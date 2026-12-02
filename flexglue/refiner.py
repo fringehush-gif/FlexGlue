@@ -6,6 +6,7 @@ Adapted from the official implementation and weights:
     Viktor Larsson, Anders Heyden, Fredrik Kahl, Mårten Wadenbäck, Michael Felsberg
     ECCV 2026, https://arxiv.org/abs/2511.15706
     Code: https://github.com/Parskatt/RoMaV2 (MIT License)
+    Copyright (c) 2025 Johan Edstedt
 """
 
 from typing import Dict, Optional, Tuple
@@ -58,17 +59,39 @@ class VGG19BN(nn.Module):
         self.register_buffer("mean", mean[:, None, None], persistent=False)
         self.register_buffer("std", std[:, None, None], persistent=False)
 
-    def forward(self, image: torch.Tensor) -> Dict[int, torch.Tensor]:
+    def forward(
+        self, image: torch.Tensor, scales: Optional[Tuple[int, ...]] = None
+    ) -> Dict[int, torch.Tensor]:
+        # None preserves the full operation, including hooks and BN updates.
+        requested = (1, 2, 4) if scales is None else tuple(scales)
+        if not requested or any(s not in (1, 2, 4) for s in requested):
+            raise ValueError("scales must be a nonempty subset of (1, 2, 4)")
+        last = (
+            4
+            if scales is None or any(m.training for m in self.modules())
+            else max(requested)
+        )
         x, feats, stride = (image - self.mean) / self.std, {}, 1
         with torch.autocast(image.device.type, torch.bfloat16):
             for layer in self.layers:
                 if isinstance(layer, nn.MaxPool2d):
-                    feats[stride] = ops.to_hwc(x)
-                    if stride == 4:
+                    if stride in requested:
+                        feats[stride] = ops.to_hwc(x)
+                    if stride == last:
                         break
                     stride *= 2
                 x = layer(x)
         return feats
+
+    _stock_forward = forward
+
+    def _has_selectable_forward(self) -> bool:
+        forward = self.forward
+        compiled = getattr(self, "_compiled_stock_forward", None)
+        return (compiled is not None and forward is compiled) or (
+            getattr(forward, "__func__", None) is VGG19BN._stock_forward
+            and getattr(forward, "__self__", None) is self
+        )
 
 
 class Block(nn.Module):
@@ -180,6 +203,30 @@ class RoMav2Refiner(nn.Module):
     ) -> Dict[int, torch.Tensor]:
         """Fine features of images resized with resize_images, keyed by stride."""
         return self.features(pp.resize_images(img, resize))
+
+    _stock_extract = extract
+
+    def extract_selected(
+        self, img: pp.Images, resize: pp.Resize = (512, 512)
+    ) -> Dict[int, torch.Tensor]:
+        """Extract stages needed by this refiner; stride 1 supplies image size.
+
+        This explicit operation may skip later layer hooks in evaluation. In
+        training it executes every stage to retain BatchNorm updates. A custom
+        extract override is run in full before selecting the required keys.
+        Selected caches may not contain keys needed by other scale settings.
+        """
+        scales = (1, *self.scales)
+        extract = self.extract
+        if (
+            getattr(extract, "__func__", None) is RoMav2Refiner._stock_extract
+            and getattr(extract, "__self__", None) is self
+            and type(self.features) is VGG19BN
+            and self.features._has_selectable_forward()
+        ):
+            return self.features(pp.resize_images(img, resize), scales=scales)
+        features = extract(img, resize=resize)
+        return {s: features[s] for s in scales}
 
     def forward(
         self,
