@@ -99,6 +99,49 @@ class ReloadTest(WeightFixture):
             if k.startswith(("descriptor.", "refiner.")):
                 self.assertTrue(torch.equal(v, before[k]), k)
 
+    def test_unsupported_cpu_copy_preserves_earlier_weight(self):
+        dtype = getattr(torch, "float4_e2m1fn_x2", None)
+        if dtype is None:
+            self.skipTest("PyTorch has no packed FP4 dtype")
+        key = "heads.2.covisibility.weight"
+        target = self.matcher_state[key]
+        source = torch.empty_like(target, dtype=dtype)
+        try:
+            target.clone().copy_(source)
+        except RuntimeError:
+            pass
+        else:
+            self.skipTest("PyTorch supports this FP4 to FP32 copy")
+        before = self.model.input_proj.bias.detach().clone()
+        self.save(
+            {
+                **self.matcher_state,
+                "input_proj.bias": before + 1,
+                key: source,
+            }
+        )
+        with self.assertRaises(RuntimeError) as error:
+            self.model.load_weights(self.path)
+        self.assertTrue(
+            torch.equal(self.model.input_proj.bias, before), "earlier bias changed"
+        )
+        self.assertIn(f"Cannot copy weight {key}", str(error.exception))
+
+    def test_mixed_dtype_cpu_reload_preserves_named_weights(self):
+        if not hasattr(torch.Tensor, "refine_names"):
+            self.skipTest("PyTorch has no named tensors")
+        state = {f"matcher.{k}": v for k, v in self.matcher_state.items()}
+        key = "matcher.input_proj.weight"
+        value = torch.ones_like(state[key], dtype=torch.float64)
+        state[key] = value.refine_names("out", "inp")
+        for _ in range(2):
+            self.model.load_weights(self.path, state_dict=state)
+            state[key] = state[key] + 1
+        weight = self.model.input_proj.weight
+        self.assertEqual(weight.names, ("out", "inp"))
+        value = weight.rename(None)
+        torch.testing.assert_close(value, torch.full_like(value, 2))
+
     def test_whole_head_may_be_absent(self):
         state = {
             k: v for k, v in self.matcher_state.items() if not k.startswith("heads.1.")
