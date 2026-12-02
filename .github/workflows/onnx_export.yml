@@ -11,12 +11,16 @@ on:
     paths:
       - "flexglue/**"
       - "onnx/**"
+      - "tests/test_onnx_export_size.py"
+      - "tests/onnx_test_utils.py"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
   pull_request:
     paths:
       - "flexglue/**"
       - "onnx/**"
+      - "tests/test_onnx_export_size.py"
+      - "tests/onnx_test_utils.py"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
 
@@ -27,6 +31,8 @@ concurrency:
 jobs:
   export-and-check:
     runs-on: ubuntu-latest
+    env:
+      ORT_DISABLE_TELEMETRY: "1"
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -42,8 +48,11 @@ jobs:
           # CPU-only PyTorch; the export and its check depend on these versions.
           python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install numpy opencv-python-headless \
-            onnx==1.23.2 onnxscript==0.7.2 onnxruntime==1.23.2
+            onnx==1.23.2 onnxscript==0.7.2 onnxruntime==1.31.1
           python -m pip install --no-deps -e .
+
+      - name: Check export contracts
+        run: python -m unittest discover -s tests -p 'test_onnx_export_size.py' -v
 
       - name: Cache the weights
         uses: actions/cache@v4
