@@ -243,30 +243,9 @@ class RGB8PortableTest(PacketAssertions, unittest.TestCase):
                         self.assertEqual(observed, [np.ndarray, np.ndarray])
                         self.assertPacketEqual(expected["features"], actual["features"])
 
-    def test_module_dtype_transforms_follow_tensor_reference(self):
-        image = numpy_image_to_torch(self.image)
-        for dtype in (torch.float64, torch.float32):
-            with self.subTest(dtype=dtype):
-                self.descriptor.to(dtype=dtype)
-                with torch.no_grad():
-                    expected = self.descriptor.describe(image.to(dtype=dtype))
-                    actual = self.descriptor.describe_rgb8(self.image)
-                self.assertPacketEqual(expected["features"], actual["features"])
-                self.assertPacketEqual(expected["image_size"], actual["image_size"])
-
-    def test_module_half_uses_typed_tensor_reference(self):
-        self.descriptor.half()
-        image = numpy_image_to_torch(self.image).half()
-        with torch.no_grad():
-            expected = self.descriptor.describe(image)
-            actual = self.descriptor.describe_rgb8(self.image)
-        self.assertGreater(expected["features"].numel(), 0)
-        self.assertPacketEqual(expected["features"], actual["features"])
-        self.assertPacketEqual(expected["image_size"], actual["image_size"])
-
     def test_module_dtypes_with_cpu_autocast_follow_typed_tensor_reference(self):
         image = numpy_image_to_torch(self.image)
-        for dtype in (torch.float32, torch.float16, torch.bfloat16, torch.float64):
+        for dtype in (torch.float64, torch.float32, torch.float16, torch.bfloat16):
             self.descriptor.to(dtype=dtype)
             for enabled in (False, True):
                 with self.subTest(dtype=dtype, autocast=enabled), torch.no_grad():
@@ -276,9 +255,9 @@ class RGB8PortableTest(PacketAssertions, unittest.TestCase):
                     with torch.autocast("cpu", dtype=autocast_dtype, enabled=enabled):
                         expected = self.descriptor.describe(image.to(dtype=dtype))
                         actual = self.descriptor.describe_rgb8(self.image)
-                self.assertGreater(expected["features"].numel(), 0)
-                self.assertPacketEqual(expected["features"], actual["features"])
-                self.assertPacketEqual(expected["image_size"], actual["image_size"])
+                    self.assertGreater(expected["features"].numel(), 0)
+                    self.assertPacketEqual(expected["features"], actual["features"])
+                    self.assertPacketEqual(expected["image_size"], actual["image_size"])
 
     def test_prepared_input_keeps_resize_and_forward_dispatch(self):
         from flexglue.utils._rgb8 import PreparedDescriptorInput, describe_prepared
