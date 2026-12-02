@@ -34,9 +34,9 @@ PROFILES = {
     75: ("endpoints", None, False, "50414e98d7517ac433c5bcead498079fa6776402"),
     22: ("readout", "native", False, "95f8a2c62107c4366456f548c0f29decec809f71"),
     23: ("readout", "promoted", False, "90b86dc2a7b8ea716dabae7083afff235beaac4b"),
-    24: ("readout", "promoted", True, "2cf92b6e4c0b2fc7a09c51e66bb0c1b41ad17359"),
+    24: ("readout", "promoted", True, "d5d78a0cb5c4432c0f1bab8da7a9f15baf54c79f"),
     25: ("features", None, False, "53d6292a3e43d381fd22bbf4ce6af34e6c336a5c"),
-    26: ("refiner", None, True, "3096a3aa292a3c5b539b9157f4f375673741b265"),
+    26: ("refiner", None, True, "a746a07e739baba98136b037702ef0cb7dc83631"),
     36: ("covariance", None, False, "1d98a6fb9f12ba8e1102261d4f8765ef5cf1baa8"),
 }
 
