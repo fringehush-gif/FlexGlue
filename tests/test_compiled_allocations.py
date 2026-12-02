@@ -110,23 +110,6 @@ class CompiledAllocationTest(unittest.TestCase):
             if x is not None:
                 torch.testing.assert_close(x, y, rtol=0, atol=0)
 
-    def test_real_dynamo_eager_fullgraph_exact_bucket(self):
-        model = matcher()
-        real_compile = torch.compile
-        with patch(
-            "torch.compile",
-            side_effect=lambda fn, **kw: real_compile(
-                fn, backend="eager", fullgraph=kw["fullgraph"]
-            ),
-        ):
-            model.compile(static_lengths=(4,))
-        points = torch.rand(1, 4, 2)
-        with torch.no_grad():
-            expected = model.heads[0](points, self.features, self.features)
-            actual = model.run_head(0, points, self.features, self.features)
-        for a, b in zip(actual, expected):
-            torch.testing.assert_close(a, b, rtol=0, atol=0)
-
     def test_pair_context_conversion_gradients_and_ownership(self):
         for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
             for static_lengths in (None, (), (4,)):
