@@ -19,21 +19,34 @@ class EarlyStopExportTest(unittest.TestCase):
                 raise unittest.SkipTest(f"optional dependency {name} is unavailable")
         cls.export = load_export()
 
-    def test_early_stop_export_checks_only_required_heads_before_copy(self):
+    @staticmethod
+    def make_matcher(n_layers, **kwargs):
         from flexglue import FlexGlue
 
-        export = self.export
-        model = FlexGlue(
+        return FlexGlue(
             weights=None,
             describe=False,
-            n_layers=5,
+            n_layers=n_layers,
             descriptor_dim=32,
             search_dim=8,
             num_heads=4,
             mp=None,
-            early_stop_decay=0.5,
-            min_covisibility=0.5,
+            **kwargs,
         ).eval()
+
+    def load_check(self):
+        path = Path(__file__).resolve().parents[1] / "onnx" / "check.py"
+        spec = importlib.util.spec_from_file_location("flexglue_early_stop_check", path)
+        check = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"export": self.export}), patch.object(
+            sys, "path", [str(path.parent), *sys.path]
+        ):
+            spec.loader.exec_module(check)
+        return check
+
+    def test_early_stop_export_checks_only_required_heads_before_copy(self):
+        export = self.export
+        model = self.make_matcher(5, early_stop_decay=0.5, min_covisibility=0.5)
         original_conf = vars(model.conf).copy()
         model.loaded_heads = {2, 4, 5}  # unchecked intermediate heads can be absent
         original_heads = model.loaded_heads.copy()
@@ -88,17 +101,7 @@ class EarlyStopExportTest(unittest.TestCase):
                 self.assertEqual(model.loaded_heads, heads)
 
     def test_layer_scores_wrapper_requires_selected_heads(self):
-        from flexglue import FlexGlue
-
-        model = FlexGlue(
-            weights=None,
-            describe=False,
-            n_layers=5,
-            descriptor_dim=32,
-            search_dim=8,
-            num_heads=4,
-            mp=None,
-        ).eval()
+        model = self.make_matcher(5)
         model.loaded_heads = {2, 4, 5}
         wrapper = self.export.LayerScoresMatcherONNX(model, (2, 4))
         self.assertEqual(wrapper.check_layers, (2, 4))
@@ -110,16 +113,7 @@ class EarlyStopExportTest(unittest.TestCase):
         import onnx
         from onnx import TensorProto, helper
 
-        spec = importlib.util.spec_from_file_location(
-            "flexglue_metadata_check_test",
-            Path(__file__).resolve().parents[1] / "onnx" / "check.py",
-        )
-        check = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {"export": self.export}):
-            with patch.object(
-                sys, "path", [str(Path(check.__file__).parent), *sys.path]
-            ):
-                spec.loader.exec_module(check)
+        check = self.load_check()
         graph = helper.make_graph(
             [helper.make_node("Identity", ["features0"], ["output"])],
             "metadata_fixture",
@@ -174,14 +168,7 @@ class EarlyStopExportTest(unittest.TestCase):
     def test_early_stop_checker_rejects_wrong_score(self):
         if importlib.util.find_spec("onnxruntime") is None:
             self.skipTest("optional dependency onnxruntime is unavailable")
-        path = Path(__file__).resolve().parents[1] / "onnx" / "check.py"
-        spec = importlib.util.spec_from_file_location("flexglue_check_test", path)
-        check = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {"export": self.export}):
-            with patch.object(
-                sys, "path", [str(Path(check.__file__).parent), *sys.path]
-            ):
-                spec.loader.exec_module(check)
+        check = self.load_check()
 
         class Matcher:
             def match(self, data0, data1, **kwargs):
@@ -262,20 +249,9 @@ class EarlyStopExportTest(unittest.TestCase):
             self.skipTest("optional dependency onnxruntime is unavailable")
         import onnxruntime as ort
 
-        from flexglue import FlexGlue
-
         export = self.export
         torch.manual_seed(31)
-        model = FlexGlue(
-            weights=None,
-            describe=False,
-            n_layers=n_layers,
-            descriptor_dim=32,
-            search_dim=8,
-            num_heads=4,
-            mp=None,
-            query_chunk_size=None,
-        ).eval()
+        model = self.make_matcher(n_layers, query_chunk_size=None)
         with torch.no_grad():
             for head in model.heads:
                 for parameter in head.offset_head.parameters():
@@ -295,16 +271,7 @@ class EarlyStopExportTest(unittest.TestCase):
                 model, path, (32, 32), 18, fused=False, early_stop_layers=schedule
             )
             self.assertEqual(list(Path(tmp).iterdir()), [path])
-            check_path = Path(__file__).resolve().parents[1] / "onnx" / "check.py"
-            spec = importlib.util.spec_from_file_location(
-                "flexglue_check_test", check_path
-            )
-            check = importlib.util.module_from_spec(spec)
-            with patch.dict(sys.modules, {"export": export}):
-                with patch.object(
-                    sys, "path", [str(Path(check.__file__).parent), *sys.path]
-                ):
-                    spec.loader.exec_module(check)
+            check = self.load_check()
             self.assertEqual(check.matcher_options(path).n_layers, n_layers)
             self.assertEqual(
                 check.matcher_options(path).early_stop_layers, list(schedule)
