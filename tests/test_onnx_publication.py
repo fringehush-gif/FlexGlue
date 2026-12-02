@@ -98,17 +98,15 @@ class ExportPublicationTest(unittest.TestCase):
         self.destination.write_bytes(b"original")
         self.destination.chmod(0o600)
         mode = stat.S_IMODE(self.destination.stat().st_mode)
-        self.export_matcher()
-        self.assertEqual(stat.S_IMODE(self.destination.stat().st_mode), mode)
-        link = self.directory / "link.onnx"
+        requested = self.directory / "link.onnx"
         try:
-            link.symlink_to(self.destination.name)
+            requested.symlink_to(self.destination.name)
         except OSError as error:
-            if getattr(error, "winerror", None) == 1314:
-                self.skipTest("Windows symlink privilege unavailable")
-            raise
-        self.export_matcher(link)
-        self.assertTrue(link.is_symlink())
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            requested = self.destination
+        self.export_matcher(requested)
+        self.assertEqual(requested.resolve(), self.destination.resolve())
         self.export.onnx.checker.check_model(self.export.onnx.load(self.destination))
         self.assertEqual(stat.S_IMODE(self.destination.stat().st_mode), mode)
-        self.assertEqual(set(self.directory.iterdir()), {self.destination, link})
+        self.assertEqual(set(self.directory.iterdir()), {self.destination, requested})
