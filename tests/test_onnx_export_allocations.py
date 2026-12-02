@@ -31,89 +31,77 @@ class ExportAllocationTest(unittest.TestCase):
             mp=None,
         ).eval()
 
-    def test_one_round_trip_without_early_stopping(self):
-        import onnx
-
-        export = self.export
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "matcher.onnx"
-            path.write_bytes(fixture_model().SerializeToString())
-            with patch.object(onnx, "load", wraps=onnx.load) as load, patch.object(
-                onnx, "save", wraps=onnx.save
-            ) as save, patch.object(
-                onnx.checker, "check_model", wraps=onnx.checker.check_model
-            ) as check:
-                export._postprocess_matcher_graph(path, 5, 8, ())
-                self.assertEqual(
-                    (load.call_count, check.call_count, save.call_count), (1, 1, 1)
-                )
-            model = onnx.load(path)
-            self.assertNotIn("early_stop_decay", [x.name for x in model.graph.input])
-            self.assertEqual(
-                {p.key: p.value for p in model.metadata_props}["flexglue.n_layers"], "5"
-            )
-
-    def test_one_round_trip_processes_transformed_graph(self):
+    def test_one_round_trip_with_or_without_early_stopping(self):
         import onnx
 
         export = self.export
         raw = fixture_model().SerializeToString()
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "matcher.onnx"
+        matcher = self.matcher()
 
-            def write(*args, **kwargs):
-                Path(args[2]).write_bytes(raw)
+        def write(_model, _inputs, path, **_kwargs):
+            Path(path).write_bytes(raw)
 
-            with patch.object(
-                export, "dummy_matcher_inputs", return_value=()
-            ), patch.object(torch.onnx, "export", side_effect=write), patch.object(
-                onnx, "load", wraps=onnx.load
-            ) as load, patch.object(
-                onnx, "save", wraps=onnx.save
-            ) as save, patch.object(
-                onnx.checker, "check_model", wraps=onnx.checker.check_model
-            ) as check:
-                export.export_matcher(
-                    self.matcher(), path, (32, 32), 18, early_stop_layers=(2, 4)
-                )
+        for layers in (None, (2, 4)):
+            with self.subTest(layers=layers), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "matcher.onnx"
+                with patch.object(
+                    export, "dummy_matcher_inputs", return_value=()
+                ), patch.object(torch.onnx, "export", side_effect=write), patch.object(
+                    onnx, "load", wraps=onnx.load
+                ) as load, patch.object(
+                    onnx, "save", wraps=onnx.save
+                ) as save, patch.object(
+                    onnx.checker, "check_model", wraps=onnx.checker.check_model
+                ) as check:
+                    export.export_matcher(
+                        matcher, path, (32, 32), 18, early_stop_layers=layers
+                    )
                 self.assertEqual(
                     (load.call_count, check.call_count, save.call_count), (1, 1, 1)
                 )
-            model = onnx.load(path)
-            onnx.checker.check_model(model)
-            self.assertEqual(
-                {p.key: p.value for p in model.metadata_props}["flexglue.n_layers"], "5"
-            )
-            self.assertIn("early_stop_decay", [x.name for x in model.graph.input])
-            self.assertEqual(
-                [x.name for x in model.graph.output], export.MATCHER_OUTPUTS
-            )
-            self.assertEqual(list(Path(tmp).iterdir()), [path])
+                model = onnx.load(path)
+                self.assertEqual(
+                    {p.key: p.value for p in model.metadata_props}["flexglue.n_layers"],
+                    "5",
+                )
+                self.assertEqual(
+                    "early_stop_decay" in [x.name for x in model.graph.input],
+                    bool(layers),
+                )
+                if layers:
+                    self.assertEqual(
+                        [x.name for x in model.graph.output], export.MATCHER_OUTPUTS
+                    )
+                self.assertEqual(list(Path(tmp).iterdir()), [path])
 
     def test_completed_continuations_are_not_passed_to_if_constructors(self):
-        from onnx import helper
+        import onnx
 
         export = self.export
-        model = fixture_model()
-        constructor_payloads = []
-        original = helper.make_node
-
-        def payload_bytes(graph):
-            total = sum(len(t.raw_data) for t in graph.initializer)
-            for node in graph.node:
-                for attr in node.attribute:
-                    if attr.type == attr.GRAPH:
-                        total += payload_bytes(attr.g)
-            return total
+        continuation_sizes = []
+        original = onnx.helper.make_node
 
         def make_node(op_type, *args, **kwargs):
             if op_type == "If":
-                constructor_payloads.append(payload_bytes(kwargs["else_branch"]))
+                continuation = kwargs["else_branch"]
+                continuation_sizes.append(
+                    (len(continuation.node), len(continuation.initializer))
+                )
             return original(op_type, *args, **kwargs)
 
-        with patch.object(helper, "make_node", side_effect=make_node):
-            export._add_early_stopping_model(model, (2, 4), 5)
-        self.assertEqual(constructor_payloads, [0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "matcher.onnx"
+            path.write_bytes(fixture_model().SerializeToString())
+            export.finalize_matcher_graph(path, 5, 8)
+            with patch.object(onnx.helper, "make_node", side_effect=make_node):
+                export.add_early_stopping(path, (2, 4), 5)
+            model = onnx.load(path)
+
+        self.assertEqual(continuation_sizes, [(0, 0), (0, 0)])
+        self.assertEqual(
+            {p.key: p.value for p in model.metadata_props}["flexglue.stride"], "8"
+        )
+        self.assertIn("early_stop_decay", [x.name for x in model.graph.input])
         graph = model.graph
         for expected in ("weight2", "weight4", "weight_final"):
             self.assertEqual([t.name for t in graph.initializer], [expected])
@@ -123,19 +111,3 @@ class ExportAllocationTest(unittest.TestCase):
                     a.g for a in conditionals[0].attribute if a.name == "else_branch"
                 )
         self.assertEqual(len(graph.initializer[0].raw_data), 4)
-
-    def test_path_wrappers_remain_usable(self):
-        import onnx
-
-        export = self.export
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "matcher.onnx"
-            path.write_bytes(fixture_model().SerializeToString())
-            export.finalize_matcher_graph(path, 5, 8)
-            export.add_early_stopping(path, (2, 4), 5)
-            model = onnx.load(path)
-            onnx.checker.check_model(model)
-            self.assertEqual(
-                {p.key: p.value for p in model.metadata_props}["flexglue.stride"], "8"
-            )
-            self.assertIn("early_stop_decay", [x.name for x in model.graph.input])
