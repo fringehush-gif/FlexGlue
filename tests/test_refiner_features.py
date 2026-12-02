@@ -34,6 +34,14 @@ def tiny():
     return net
 
 
+def make_refiner(features, scales=(2, 1), refiner_type=RoMav2Refiner):
+    refiner = refiner_type.__new__(refiner_type)
+    nn.Module.__init__(refiner)
+    refiner.features = features
+    refiner.scales = scales
+    return refiner
+
+
 class SelectedFeaturesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -45,6 +53,11 @@ class SelectedFeaturesTest(unittest.TestCase):
         torch.manual_seed(123)
         self.image = torch.rand(2, 3, 8, 8)
 
+    def assert_selected(self, selected, full, scales):
+        torch.testing.assert_close(
+            selected, {s: full[s] for s in scales}, rtol=0, atol=0
+        )
+
     def test_eval_selected_features_and_hooks(self):
         net = tiny().eval()
         calls = []
@@ -55,15 +68,12 @@ class SelectedFeaturesTest(unittest.TestCase):
         full = net(self.image)
         self.assertEqual(set(full), {1, 2, 4})
         self.assertEqual(len(calls), 11)
-        calls.clear()
         for scales in ((1,), (2,), (2, 1), (4,), (4, 1)):
+            calls.clear()
             selected = net(self.image, scales=scales)
-            self.assertEqual(set(selected), set(scales))
-            for s in scales:
-                torch.testing.assert_close(selected[s], full[s], rtol=0, atol=0)
-        calls.clear()
-        net(self.image, scales=(2, 1))
-        self.assertEqual(calls, list(net.layers[:7]))
+            self.assert_selected(selected, full, scales)
+            if scales == (2, 1):
+                self.assertEqual(calls, list(net.layers[:7]))
         for handle in handles:
             handle.remove()
         for invalid in ((), (8,), (1, 3)):
@@ -71,35 +81,25 @@ class SelectedFeaturesTest(unittest.TestCase):
                 net(self.image, scales=invalid)
 
     def test_training_full_execution_and_state(self):
-        full, selected = tiny().train(), None
+        full = tiny().train()
         selected = copy.deepcopy(full)
         expected = full(self.image)
         actual = selected(self.image, scales=(1, 2))
-        self.assertEqual(set(actual), {1, 2})
-        for s in actual:
-            torch.testing.assert_close(actual[s], expected[s], rtol=0, atol=0)
-        for k, v in full.state_dict().items():
-            torch.testing.assert_close(v, selected.state_dict()[k], rtol=0, atol=0)
+        self.assert_selected(actual, expected, (1, 2))
+        torch.testing.assert_close(
+            full.state_dict(), selected.state_dict(), rtol=0, atol=0
+        )
         full.load_state_dict(selected.state_dict(), strict=True)
 
     def test_refiner_full_and_selected_scale_contract(self):
-        ref = RoMav2Refiner.__new__(RoMav2Refiner)
-        nn.Module.__init__(ref)
-        ref.features = tiny().eval()
-        ref.scales = (2,)
+        ref = make_refiner(tiny().eval(), scales=(2,))
         with patch("flexglue.refiner.pp.resize_images", side_effect=lambda x, _: x):
             full = ref.extract(self.image)
             selected = ref.extract_selected(self.image)
         self.assertEqual(set(full), {1, 2, 4})
-        self.assertEqual(set(selected), {1, 2})
-        for s in selected:
-            torch.testing.assert_close(selected[s], full[s], rtol=0, atol=0)
+        self.assert_selected(selected, full, (1, 2))
 
     def test_selected_respects_custom_and_compiled_feature_forwards(self):
-        ref = RoMav2Refiner.__new__(RoMav2Refiner)
-        nn.Module.__init__(ref)
-        ref.scales = (2,)
-
         class CustomFeatures(nn.Module):
             def forward(self, image):
                 return {s: image + s for s in (1, 2, 4)}
@@ -109,7 +109,7 @@ class SelectedFeaturesTest(unittest.TestCase):
                 return super().__call__(image)
 
         with patch("flexglue.refiner.pp.resize_images", side_effect=lambda x, _: x):
-            ref.features = CustomFeatures()
+            ref = make_refiner(CustomFeatures(), scales=(2,))
             torch.testing.assert_close(
                 ref.extract_selected(self.image)[2], self.image + 2
             )
@@ -146,16 +146,13 @@ class SelectedFeaturesTest(unittest.TestCase):
             ref.features.forward = custom_forward
             selected = ref.extract_selected(self.image)
             self.assertEqual(calls[-1], {})
-            for s in stock:
-                torch.testing.assert_close(selected[s], stock[s], rtol=0, atol=0)
+            torch.testing.assert_close(selected, stock, rtol=0, atol=0)
 
             dispatch = CustomDispatch().eval()
             dispatch.layers = copy.deepcopy(ref.features.layers)
             ref.features = dispatch
             selected = ref.extract_selected(self.image)
-            self.assertEqual(set(selected), set(stock))
-            for s in stock:
-                torch.testing.assert_close(selected[s], stock[s], rtol=0, atol=0)
+            torch.testing.assert_close(selected, stock, rtol=0, atol=0)
 
     def test_selected_preserves_training_child_under_eval_parent(self):
         full = tiny().eval()
@@ -164,14 +161,11 @@ class SelectedFeaturesTest(unittest.TestCase):
         self.assertFalse(selected.training)
         expected = full(self.image)
         actual = selected(self.image, scales=(1, 2))
-        self.assertEqual(set(actual), {1, 2})
-        for stride in actual:
-            torch.testing.assert_close(actual[stride], expected[stride], rtol=0, atol=0)
+        self.assert_selected(actual, expected, (1, 2))
         self.assertEqual(int(selected.layers[9].num_batches_tracked), 1)
-        for key, value in full.state_dict().items():
-            torch.testing.assert_close(
-                value, selected.state_dict()[key], rtol=0, atol=0
-            )
+        torch.testing.assert_close(
+            full.state_dict(), selected.state_dict(), rtol=0, atol=0
+        )
 
     def test_real_subclass_and_instance_extract_overrides(self):
         class CustomRefiner(RoMav2Refiner):
@@ -179,10 +173,7 @@ class SelectedFeaturesTest(unittest.TestCase):
                 self.seen.append((img, resize))
                 return {s: t + 7 for s, t in super().extract(img, resize).items()}
 
-        ref = CustomRefiner.__new__(CustomRefiner)
-        nn.Module.__init__(ref)
-        ref.features = tiny().eval()
-        ref.scales = (2, 1)
+        ref = make_refiner(tiny().eval(), refiner_type=CustomRefiner)
         ref.seen = []
         resize = (8, 8)
         with patch("flexglue.refiner.pp.resize_images", side_effect=lambda x, _: x):
@@ -192,16 +183,11 @@ class SelectedFeaturesTest(unittest.TestCase):
             self.assertIs(ref.seen[-1][0], self.image)
             self.assertEqual(ref.seen[-1][1], resize)
             self.assertEqual(set(full), {1, 2, 4})
-            self.assertEqual(set(selected), {1, 2})
-            for s in selected:
-                torch.testing.assert_close(selected[s], full[s], rtol=0, atol=0)
+            self.assert_selected(selected, full, (1, 2))
             original = RoMav2Refiner.extract(ref, self.image, resize=resize)
             self.assertTrue(torch.equal(selected[1], original[1] + 7))
 
-        plain = RoMav2Refiner.__new__(RoMav2Refiner)
-        nn.Module.__init__(plain)
-        plain.features = tiny().eval()
-        plain.scales = (2, 1)
+        plain = make_refiner(tiny().eval())
         calls = []
 
         def custom(img, resize):
@@ -226,10 +212,7 @@ class SelectedFeaturesTest(unittest.TestCase):
         torch.testing.assert_close(selected[2], self.image + 1)
 
     def test_class_monkeypatched_extract_is_honored(self):
-        ref = RoMav2Refiner.__new__(RoMav2Refiner)
-        nn.Module.__init__(ref)
-        ref.features = tiny().eval()
-        ref.scales = (2, 1)
+        ref = make_refiner(tiny().eval())
         original = RoMav2Refiner.extract
         seen = []
 
@@ -245,19 +228,10 @@ class SelectedFeaturesTest(unittest.TestCase):
         self.assertIs(seen[-1][0], self.image)
         self.assertEqual(seen[-1][1], (8, 8))
         self.assertEqual(set(full), {1, 2, 4})
-        self.assertEqual(set(selected), {1, 2})
-        for stride in selected:
-            torch.testing.assert_close(selected[stride], full[stride], rtol=0, atol=0)
+        self.assert_selected(selected, full, (1, 2))
 
     def test_extract_bound_to_another_refiner_is_honored(self):
-        refs = []
-        for _ in range(2):
-            ref = RoMav2Refiner.__new__(RoMav2Refiner)
-            nn.Module.__init__(ref)
-            ref.features = tiny().eval()
-            ref.scales = (2, 1)
-            refs.append(ref)
-        ref, other = refs
+        ref, other = (make_refiner(tiny().eval()) for _ in range(2))
         ref.extract = MethodType(RoMav2Refiner.extract, other)
         captured = []
         handle = other.features.register_forward_hook(
@@ -268,12 +242,9 @@ class SelectedFeaturesTest(unittest.TestCase):
             expected = ref.extract(self.image, resize=(8, 8))
             selected = ref.extract_selected(self.image, resize=(8, 8))
         self.assertEqual(len(captured), 2)
-        self.assertEqual(set(selected), {1, 2})
+        self.assert_selected(selected, expected, (1, 2))
         for stride in selected:
             self.assertIs(selected[stride], captured[-1][stride])
-            torch.testing.assert_close(
-                selected[stride], expected[stride], rtol=0, atol=0
-            )
 
     def test_decode_default_override_opt_in_and_cache(self):
         class Extractor:
