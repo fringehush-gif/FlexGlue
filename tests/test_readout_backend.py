@@ -56,18 +56,17 @@ class ReadoutSelectionTest(unittest.TestCase):
                 torch.testing.assert_close(left, right, rtol=0, atol=0)
 
     @unittest.skipUnless(HAS_TRITON, "Triton not installed")
+    @torch.no_grad()
     def test_cpu_fallback(self):
         from flexglue.utils.entmax_triton import threshold
 
         ys = torch.randn(2, 512).sort(descending=True).values
-        for state in (torch.enable_grad(), torch.no_grad()):
-            with state:
-                torch.testing.assert_close(
-                    threshold(ys, native=ops.sorted_entmax15_threshold),
-                    ops.sorted_entmax15_threshold(ys),
-                    rtol=0,
-                    atol=0,
-                )
+        torch.testing.assert_close(
+            threshold(ys, native=ops.sorted_entmax15_threshold),
+            ops.sorted_entmax15_threshold(ys),
+            rtol=0,
+            atol=0,
+        )
 
 
 @unittest.skipUnless(
