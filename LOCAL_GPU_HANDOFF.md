@@ -1,6 +1,6 @@
 # FlexGlue: local GPU handoff
 
-Updated 29 November 2026. This guide and `tools/local_gpu/` bind the existing
+Updated 2 December 2026. This guide and `tools/local_gpu/` bind the existing
 correctness gates to their current fork review owners. The ownership refresh was
 checked on CPU only. It clears no CUDA, quality or performance hold.
 
@@ -28,7 +28,7 @@ python -c 'import sys, torch, triton; print(sys.version); print("Torch", torch._
 | Readout | #22 `95f8a2c62107` | Native selected-root differentiation and recovered BF16 actual-head fixture; child of correctness owner #45. |
 | Readout | #23 `90b86dc2a7b8` | FP16/BF16-to-FP32 policy and original FP16 CUDA failure regression; child of #22. |
 | Readout | #24 `2cf92b6e4c0b` | Eligible Triton launch, rectangular exact-512 fixture and fallback/gradient/compiled delegation; child of #23. |
-| Refinement | #25 `b0982301b43a` | Actual compiled selected-feature cache across pair generations; child of grid owner #57. |
+| Refinement | #25 `53d6292a3e43` | Actual compiled selected-feature cache across pair generations; child of grid owner #57. |
 | Refinement | #26 `3096a3aa292a` | Native/fused/fallback correlation, actual eight-block consumers and gradients; child of lifetime owner #58. |
 | Covariance | #36 `1d98a6fb9f12` | Stored FP32 precision inversion, actual two-stage consumer and fullgraph-compiled forward; separate fork-main line. |
 

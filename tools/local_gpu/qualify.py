@@ -35,7 +35,7 @@ PROFILES = {
     22: ("readout", "native", False, "95f8a2c62107c4366456f548c0f29decec809f71"),
     23: ("readout", "promoted", False, "90b86dc2a7b8ea716dabae7083afff235beaac4b"),
     24: ("readout", "promoted", True, "2cf92b6e4c0b2fc7a09c51e66bb0c1b41ad17359"),
-    25: ("features", None, False, "b0982301b43a69064d1819a6e5a8a6a80b9f40ee"),
+    25: ("features", None, False, "53d6292a3e43d381fd22bbf4ce6af34e6c336a5c"),
     26: ("refiner", None, True, "3096a3aa292a3c5b539b9157f4f375673741b265"),
     36: ("covariance", None, False, "1d98a6fb9f12ba8e1102261d4f8765ef5cf1baa8"),
 }
@@ -43,6 +43,13 @@ PROFILES = {
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def git_output(repo, *args):
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args], text=True, capture_output=True
+    )
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def require_compilation(function):
@@ -629,32 +636,13 @@ def main():
                 os.environ.get("TRITON_INTERPRET") != "1"
             ), "Triton interpreter mode cannot qualify CUDA kernels"
         assert (args.repo / "flexglue").is_dir(), "Target source checkout is missing"
-        proc = subprocess.run(
-            ["git", "-C", str(args.repo), "rev-parse", "HEAD"],
-            text=True,
-            capture_output=True,
-        )
-        report["head"] = proc.stdout.strip() if proc.returncode == 0 else None
-        proc = subprocess.run(
-            ["git", "-C", str(args.repo), "rev-parse", "--show-toplevel"],
-            text=True,
-            capture_output=True,
-        )
-        report["git_toplevel"] = proc.stdout.strip() if proc.returncode == 0 else None
-        proc = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(args.repo),
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-            ],
-            text=True,
-            capture_output=True,
-        )
-        report["dirty_state"] = (
-            proc.stdout.splitlines() if proc.returncode == 0 else None
+        head = git_output(args.repo, "rev-parse", "HEAD")
+        toplevel = git_output(args.repo, "rev-parse", "--show-toplevel")
+        dirty = git_output(args.repo, "status", "--porcelain", "--untracked-files=all")
+        report.update(
+            head=head.strip() if head is not None else None,
+            git_toplevel=toplevel.strip() if toplevel is not None else None,
+            dirty_state=dirty.splitlines() if dirty is not None else None,
         )
         report["source_sha256"] = {
             str(p.relative_to(args.repo)): digest(p)
@@ -720,13 +708,7 @@ def main():
                     Path(module.__file__).resolve().is_relative_to(args.repo)
                 ), f"Wrong source origin: {name}"
         report["cuda_qualified"] = args.device == "cuda"
-        report["status"] = (
-            "passed"
-            if report["cuda_qualified"]
-            else "cpu-smoke-passed"
-            if args.device == "cpu"
-            else "incomplete"
-        )
+        report["status"] = "passed" if report["cuda_qualified"] else "cpu-smoke-passed"
     except Exception:
         report["error"] = traceback.format_exc()
     args.output.parent.mkdir(parents=True, exist_ok=True)
