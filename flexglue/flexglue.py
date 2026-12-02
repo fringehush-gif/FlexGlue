@@ -35,6 +35,7 @@ class FlexGlue(nn.Module):
         "remove_border_px": 0.0,  # border margin, pixels of the descriptor input
         "mp": "float16",  # transformer dtype: float16, bfloat16 or None (fp32)
         "describe": True,  # build a DINOv3Descriptor for inputs without features
+        "mmap_weights": False,  # opt in to immutable local CPU checkpoint backing
         "describe_resize": (512, 512),  # descriptor input, as refine_resize
         "refine": False,  # refine with RoMa v2's dense refiners
         "refine_resize": (512, 512),  # refiner input, int: long side, (h, w): squash
@@ -49,6 +50,7 @@ class FlexGlue(nn.Module):
     }
     fixed_conf = (
         "weights",
+        "mmap_weights",
         "refine_scales",
         "query_chunk_size",
         "input_dim",
@@ -61,6 +63,8 @@ class FlexGlue(nn.Module):
     def __init__(self, **conf) -> None:
         super().__init__()
         self.conf = conf = SimpleNamespace(**{**self.default_conf, **conf})
+        if not isinstance(conf.mmap_weights, bool):
+            raise ValueError("mmap_weights must be a bool.")
         d, h = conf.descriptor_dim, conf.num_heads
         self.input_proj = nn.Linear(conf.input_dim, d)
         self.posenc = LearnableFourierPositionalEncoding(2, d // h)
@@ -81,13 +85,22 @@ class FlexGlue(nn.Module):
             and getattr(loader, "__self__", None) is self
         )
         state_dict = (
-            ops._read_state_dict(conf.weights)
+            ops._read_state_dict(conf.weights, allow_mmap=conf.mmap_weights)
             if stock_loader and conf.describe
             else None
         )
+        source_unique = (
+            (conf.mmap_weights and ops._unique_storage(state_dict.values()))
+            if state_dict is not None
+            else False
+        )
         if conf.weights is not None:
             if stock_loader:
-                loader(conf.weights, state_dict=state_dict)
+                loader(
+                    conf.weights,
+                    state_dict=state_dict,
+                    _assign_during_init=conf.mmap_weights,
+                )
             else:
                 loader(conf.weights)
         if state_dict is not None:
@@ -100,6 +113,9 @@ class FlexGlue(nn.Module):
             DINOv3Descriptor(
                 weights=conf.weights,
                 state_dict=state_dict,
+                mmap_weights=conf.mmap_weights,
+                _assign_source_unique=source_unique,
+                _assign_owned_state=True,
             )
             if conf.describe
             else None
@@ -633,10 +649,17 @@ class FlexGlue(nn.Module):
             conf.filter_threshold,
         )
 
-    def load_weights(self, weights: str, *, state_dict: Optional[dict] = None) -> None:
+    def load_weights(
+        self,
+        weights: str,
+        *,
+        state_dict: Optional[dict] = None,
+        _assign_during_init: bool = False,
+    ) -> None:
         """Strict for everything except whole per-layer heads, which may be absent."""
         if state_dict is None:
-            state_dict = ops._read_state_dict(weights)
+            state_dict = ops._read_state_dict(weights, allow_mmap=_assign_during_init)
+        source_unique = _assign_during_init and ops._unique_storage(state_dict.values())
         loaded = ops.load_state_dict(weights, "matcher.", state_dict=state_dict)
         depth = len({k.split(".")[1] for k in loaded if k.startswith("transformers.")})
         if self.conf.n_layers > depth:
@@ -735,7 +758,14 @@ class FlexGlue(nn.Module):
                         f"size mismatch for {k}: {tuple(v.shape)} != "
                         f"{tuple(expected[k].shape)}"
                     )
-            self.load_state_dict(state_dict, strict=False)
+            ops.load_into_module(
+                self,
+                state_dict,
+                weights,
+                strict=False,
+                source_unique=source_unique,
+                allow_assign=_assign_during_init,
+            )
         self.loaded_heads = set(range(self.conf.n_layers + 1)) - partial
 
     _stock_load_weights = load_weights
