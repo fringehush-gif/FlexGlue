@@ -1,4 +1,5 @@
 import unittest
+from itertools import product
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -49,28 +50,17 @@ class DescriptorFrameTest(unittest.TestCase):
             self.assertTrue(torch.equal(data["image_size"], original_size))
             self.assertTrue(torch.equal(size, original_frame))
 
-    def test_to_resized_retains_double_division_precision(self):
-        data = {
-            "features": torch.zeros(1, 1, 1, 8192),
-            "image_size": torch.tensor([[65535.0, 7.0]], dtype=torch.float32),
-        }
-        points = torch.tensor([[[2.0, 4.0]]], dtype=torch.float64)
-        frame = self.model.descriptor_size(data)
-        expected = points * (frame.double() / data["image_size"])[:, None, :]
-        actual = self.model.to_resized(points, data)
-        self.assertEqual(actual.dtype, torch.float64)
-        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-        rounded = points * (frame / data["image_size"])[:, None, :]
-        self.assertFalse(torch.equal(actual, rounded))
-
     def test_geometry_precision_is_independent_of_feature_precision(self):
         points = torch.tensor([[[319.25, 271.125]]], dtype=torch.float64)
         size = torch.tensor([[1536, 1024]])
+        # 32 / 1536 is inexact in FP32, exposing division before promotion.
         expected = points * torch.tensor([32.0 / 1536, 16.0 / 1024], dtype=points.dtype)
-        for dtype in (torch.float16, torch.float32, torch.float64):
+        for dtype, size_dtype in product(
+            (torch.float16, torch.float32, torch.float64), (torch.int64, torch.float32)
+        ):
             data = {
                 "features": torch.zeros(1, 4, 2, 4, dtype=dtype),
-                "image_size": size,
+                "image_size": size.to(size_dtype),
             }
             for descriptor_size in (None, self.model.descriptor_size(data)):
                 actual = self.model.to_resized(points, data, descriptor_size)

@@ -293,11 +293,7 @@ class SparseMatcherONNX(nn.Module):
         )
         inputs = ((features0, kpts0, image_size0), (features1, kpts1, image_size1))
         data0, data1 = (
-            {
-                "features": f,
-                "keypoints": k,
-                "image_size": s,
-            }
+            m._with_resized_size({"features": f, "keypoints": k, "image_size": s})
             for f, k, s in inputs
         )
         dirs = [(0, 1), (1, 0)]
