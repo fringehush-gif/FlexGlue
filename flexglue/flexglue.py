@@ -651,16 +651,91 @@ class FlexGlue(nn.Module):
             if parts[0] in ("transformers", "heads") and int(parts[1]) >= limit:
                 continue  # truncated model: layers past n_layers are not built
             state_dict[k] = v
-        missing, unexpected = self.load_state_dict(state_dict, strict=False)
+        # Registered migration hooks and custom loaders must see the checkpoint
+        # before PyTorch decides which keys are missing or unexpected.
+        load_state = self.load_state_dict
+        custom_load = (
+            getattr(load_state, "__func__", None) is not nn.Module.load_state_dict
+            or getattr(load_state, "__self__", None) is not self
+            or any(
+                module._load_state_dict_pre_hooks
+                or module._load_state_dict_post_hooks
+                or getattr(module._load_from_state_dict, "__func__", None)
+                is not nn.Module._load_from_state_dict
+                or getattr(module._load_from_state_dict, "__self__", None) is not module
+                or type(module).set_extra_state is not nn.Module.set_extra_state
+                for name, module in self.named_modules()
+                if name not in ("descriptor", "refiner")
+                and not name.startswith(("descriptor.", "refiner."))
+            )
+        )
+        if custom_load:
+            load_missing, load_unexpected = load_state(state_dict, strict=False)
+        # A reload owns only matcher parameters; descriptor/refiner state is separate.
+        expected = {
+            k: v
+            for k, v in self.state_dict().items()
+            if not k.startswith(("descriptor.", "refiner."))
+        }
+        if custom_load:
+            missing = {
+                k for k in load_missing if not k.startswith(("descriptor.", "refiner."))
+            }
+            unexpected = set(load_unexpected)
+        else:
+            missing = expected.keys() - state_dict.keys()
+            unexpected = state_dict.keys() - expected.keys()
         if unexpected:
-            raise KeyError(f"Unexpected weights: {unexpected}")
+            raise KeyError(f"Unexpected weights: {sorted(unexpected)}")
         if any(not k.startswith("heads.") for k in missing):
-            raise KeyError(f"Missing weights: {missing}")
+            raise KeyError(f"Missing weights: {sorted(missing)}")
         partial = {int(k.split(".")[1]) for k in missing}
         for layer in partial:
             prefix = f"heads.{layer}."
-            if any(k.startswith(prefix) for k in state_dict):
+            if any(k.startswith(prefix) for k in expected.keys() - missing):
                 raise KeyError(f"Head {layer} is only partially in the weights.")
+        if not custom_load:
+            for k, v in state_dict.items():
+                if not torch.overrides.is_tensor_like(v):
+                    raise TypeError(f"Expected tensor-like weight for {k}.")
+                if isinstance(v, torch.Tensor) and (
+                    v.is_meta or v.is_quantized or v.layout != torch.strided
+                ):
+                    raise TypeError(
+                        f"Weight {k} must be a materialized, non-quantized "
+                        "strided tensor."
+                    )
+                target = expected[k]
+                # PyTorch accepts a one-dimensional legacy value for a scalar.
+                legacy_scalar = target.ndim == 0 and v.ndim == 1 and v.numel() > 0
+                shape_matches = legacy_scalar or v.shape == target.shape
+                if (
+                    shape_matches
+                    and type(v) in (torch.Tensor, nn.Parameter)
+                    and type(target) is torch.Tensor
+                    and v.dtype != target.dtype
+                    and v.device.type == target.device.type == "cpu"
+                    and v.numel() > 0
+                    and target.layout == torch.strided
+                    and not target.is_quantized
+                ):
+                    # A nonempty copy exercises the kernel before any model write.
+                    try:
+                        with torch.no_grad():
+                            torch.empty(
+                                1, dtype=target.dtype, device=target.device
+                            ).copy_(v.as_strided((1,), (1,)))
+                    except RuntimeError as err:
+                        raise RuntimeError(
+                            f"Cannot copy weight {k} from {v.dtype} "
+                            f"to {target.dtype}."
+                        ) from err
+                if not shape_matches:
+                    raise RuntimeError(
+                        f"size mismatch for {k}: {tuple(v.shape)} != "
+                        f"{tuple(expected[k].shape)}"
+                    )
+            self.load_state_dict(state_dict, strict=False)
         self.loaded_heads = set(range(self.conf.n_layers + 1)) - partial
 
     _stock_load_weights = load_weights

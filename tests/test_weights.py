@@ -143,6 +143,188 @@ class WeightLoadingTest(WeightFixture):
         self.assertIsInstance(actual.conf.weights, str)
         self.assertNotIn("state_dict", vars(actual.conf))
 
+    def test_truncated_layers(self):
+        actual = self.build(n_layers=1)
+        self.assertEqual(actual.loaded_heads, {0, 1})
+        for name, value in actual.state_dict().items():
+            self.assertTrue(torch.equal(value, self.original.state_dict()[name]))
+
+    def test_whole_missing_head_allowed(self):
+        state = {
+            k: v for k, v in self.state.items() if not k.startswith("matcher.heads.1.")
+        }
+        actual = self.build(state)
+        self.assertEqual(actual.loaded_heads, {0, 2})
+
+    def test_partial_head_rejected(self):
+        state = dict(self.state)
+        del state[next(k for k in state if k.startswith("matcher.heads.1."))]
+        with self.assertRaisesRegex(KeyError, "only partially"):
+            self.build(state)
+
+    def test_non_head_missing_rejected(self):
+        state = dict(self.state)
+        del state["matcher.input_proj.weight"]
+        with self.assertRaisesRegex(KeyError, "Missing weights"):
+            self.build(state)
+
+    def test_unexpected_key_rejected(self):
+        with self.assertRaisesRegex(KeyError, "Unexpected weights"):
+            self.build({**self.state, "matcher.unexpected": torch.tensor(1)})
+
+    def test_child_load_hook_migrates_keys_on_construction_and_reload(self):
+        state = dict(self.state)
+        state["matcher.input_proj.legacy_weight"] = state.pop(
+            "matcher.input_proj.weight"
+        )
+        torch.save(state, self.path)
+        calls = []
+
+        def migrate(module, values, prefix, *args):
+            calls.append(prefix)
+            values[prefix + "weight"] = values.pop(prefix + "legacy_weight")
+
+        class Hooked(FlexGlue):
+            def load_weights(self, weights):
+                with self.input_proj.register_load_state_dict_pre_hook(migrate):
+                    super().load_weights(weights)
+
+        model = Hooked(weights=self.path, **self.conf)
+        model.descriptor = nn.Linear(3, 2)
+        model.refiner = nn.Linear(2, 1)
+        unrelated = {
+            k: v.clone()
+            for k, v in model.state_dict().items()
+            if k.startswith(("descriptor.", "refiner."))
+        }
+        model.load_weights(self.path)
+        self.assertEqual(calls, ["input_proj.", "input_proj."])
+        self.assertTrue(
+            torch.equal(model.input_proj.weight, self.original.input_proj.weight)
+        )
+        for key, value in unrelated.items():
+            self.assertTrue(torch.equal(model.state_dict()[key], value))
+
+    def test_child_hook_head_bookkeeping_uses_post_hook_missing_keys(self):
+        torch.save(self.state, self.path)
+        for remove_all in (False, True):
+            with self.subTest(remove_all=remove_all):
+                model = FlexGlue(weights=None, **self.conf)
+
+                def remove(module, values, prefix, *args):
+                    keys = [k for k in values if k.startswith(prefix)]
+                    for key in keys if remove_all else keys[:1]:
+                        del values[key]
+
+                with model.heads[1].register_load_state_dict_pre_hook(remove):
+                    if remove_all:
+                        model.load_weights(self.path)
+                        self.assertEqual(model.loaded_heads, {0, 2})
+                    else:
+                        with self.assertRaisesRegex(KeyError, "only partially"):
+                            model.load_weights(self.path)
+
+    def test_custom_load_state_dict_receives_checkpoint_before_validation(self):
+        state = dict(self.state)
+        state["matcher.input_proj.legacy_weight"] = state.pop(
+            "matcher.input_proj.weight"
+        )
+        torch.save(state, self.path)
+        calls = []
+
+        class Custom(FlexGlue):
+            def load_state_dict(self, values, strict=True):
+                calls.append(strict)
+                values = dict(values)
+                values["input_proj.weight"] = values.pop("input_proj.legacy_weight")
+                return super().load_state_dict(values, strict=strict)
+
+        model = Custom(weights=self.path, **self.conf)
+        self.assertEqual(calls, [False])
+        self.assertTrue(
+            torch.equal(model.input_proj.weight, self.original.input_proj.weight)
+        )
+
+    def test_nonmatcher_loaders_do_not_disable_matcher_preflight(self):
+        model = self.build()
+        model.refiner = nn.BatchNorm2d(2)
+        model.descriptor = nn.Linear(3, 2)
+        original = model.input_proj.weight.detach().clone()
+        invalid = dict(self.state)
+        invalid["matcher.input_proj.weight"] = torch.full_like(original, 17)
+        del invalid["matcher.input_proj.bias"]
+
+        def unrelated_hook(*args):
+            raise AssertionError("preflight should reject before descriptor hook")
+
+        with model.descriptor.register_load_state_dict_pre_hook(unrelated_hook):
+            with self.assertRaisesRegex(KeyError, "Missing weights"):
+                model.load_weights(self.path, state_dict=invalid)
+        torch.testing.assert_close(model.input_proj.weight, original, rtol=0, atol=0)
+
+    def test_custom_extra_state_uses_native_loading(self):
+        class ExtraState:
+            def get_extra_state(self):
+                return self.extra_value
+
+            def set_extra_state(self, value):
+                self.extra_value = value
+                self.extra_calls += 1
+
+        class StatefulMatcher(ExtraState, FlexGlue):
+            pass
+
+        class StatefulLinear(ExtraState, nn.Linear):
+            pass
+
+        class Metadata(ExtraState, nn.Module):
+            pass
+
+        for location in ("root", "projection", "head_child"):
+            for tensor_state in (False, True):
+                with self.subTest(location=location, tensor_state=tensor_state):
+                    cls = StatefulMatcher if location == "root" else FlexGlue
+                    model = cls(weights=None, **self.conf)
+                    if location == "projection":
+                        model.input_proj = StatefulLinear(4, 8)
+                        owner = model.input_proj
+                    elif location == "head_child":
+                        model.heads[1].metadata = Metadata()
+                        owner = model.heads[1].metadata
+                    else:
+                        owner = model
+                    owner.extra_value = (
+                        torch.zeros(1) if tensor_state else {"version": 0}
+                    )
+                    owner.extra_calls = 0
+                    state = {
+                        "matcher." + key: value
+                        for key, value in model.state_dict().items()
+                    }
+                    key = next(key for key in state if key.endswith("_extra_state"))
+                    value = torch.arange(3) if tensor_state else {"version": 2}
+                    state[key] = value
+                    state["matcher.input_proj.bias"] = torch.full_like(
+                        model.input_proj.bias, 7
+                    )
+                    torch.save(state, self.path)
+                    owners = [id(parameter) for parameter in model.parameters()]
+                    model.load_weights(self.path)
+                    if tensor_state:
+                        torch.testing.assert_close(owner.extra_value, value)
+                    else:
+                        self.assertEqual(owner.extra_value, value)
+                    self.assertEqual(owner.extra_calls, 1)
+                    self.assertEqual(model.loaded_heads, {0, 1, 2})
+                    self.assertEqual(owners, [id(p) for p in model.parameters()])
+                    torch.testing.assert_close(
+                        model.input_proj.bias, state["matcher.input_proj.bias"]
+                    )
+
+    def test_empty_checkpoint_rejected(self):
+        with self.assertRaisesRegex(KeyError, "No weights with prefix 'matcher.'"):
+            self.build({})
+
 
 if __name__ == "__main__":
     unittest.main()
