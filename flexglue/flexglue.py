@@ -21,6 +21,13 @@ from .utils.modules import (
 WEIGHTS_URL = "https://github.com/cvg/FlexGlue/releases/download/v0.1/flexglue.pth"
 
 
+def _sqrt_confidence(product: torch.Tensor) -> torch.Tensor:
+    """Keep signed zero and define its gradient as zero."""
+    zero = product == 0
+    safe_product = product.masked_fill(zero, 1)
+    return torch.where(zero, product.detach(), safe_product.sqrt())
+
+
 class FlexGlue(nn.Module):
     default_conf = {
         "input_dim": 256,
@@ -528,18 +535,24 @@ class FlexGlue(nn.Module):
                     matches >= 0, confidence, 0
                 ).to(dtype)
             return result
-        size0, size1 = data0["resized_size"], data1["resized_size"]
         kpts0 = self.to_resized(data0["keypoints"], data0)
         kpts1 = self.to_resized(data1["keypoints"], data1)
         p2d0_i1 = self.to_resized(pred["p2d0_i1"], data1)
         p2d1_i0 = self.to_resized(pred["p2d1_i0"], data0)
         if conf.gemm_nn:  # centered on each image for float32 precision
+            size0, size1 = data0["resized_size"], data1["resized_size"]
             c0, c1 = size0[:, None] / 2, size1[:, None] / 2
             x = torch.cat([p2d0_i1 - c1, kpts0 - c0], -1)
             y = torch.cat([kpts1 - c1, p2d1_i0 - c0], -1)
             sq_dist = ops.sq_dist if conf.exact_nn else ops.sq_dist_gemm
-            m0, m1 = ops.mutual_nn(sq_dist(x, y))
+            dist = sq_dist(x, y)
+        else:
+            dist = 0.5 * (torch.cdist(p2d0_i1, kpts1) + torch.cdist(kpts0, p2d1_i0))
+        # Rejected nonfinite predictions must not steal finite mutual neighbors.
+        dist.nan_to_num_(nan=torch.inf, posinf=torch.inf, neginf=torch.inf)
+        m0, m1 = ops.mutual_nn(dist)
 
+        if conf.gemm_nn:
             # exact mean distance of the selected pairs only
             def take(t: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
                 return t.gather(1, m.clamp(0)[..., None].expand(-1, -1, 2))
@@ -553,16 +566,11 @@ class FlexGlue(nn.Module):
                 + (take(kpts0, m1) - p2d1_i0).norm(dim=-1)
             )
         else:
-            dist = 0.5 * (torch.cdist(p2d0_i1, kpts1) + torch.cdist(kpts0, p2d1_i0))
-            m0, m1 = ops.mutual_nn(dist)
             dist0, dist1 = dist.min(2).values, dist.min(1).values
         # geometric mean of both confidences, as the cycle score
-        scores0 = (
-            pred["confidence0"] * pred["confidence1"].gather(1, m0.clamp(0))
-        ).sqrt()
-        scores1 = (
-            pred["confidence1"] * pred["confidence0"].gather(1, m1.clamp(0))
-        ).sqrt()
+        products0 = pred["confidence0"] * pred["confidence1"].gather(1, m0.clamp(0))
+        products1 = pred["confidence1"] * pred["confidence0"].gather(1, m1.clamp(0))
+        scores0, scores1 = products0.sqrt(), products1.sqrt()
         valid0 = (m0 > -1) & (scores0 >= conf.filter_threshold)
         valid1 = (m1 > -1) & (scores1 >= conf.filter_threshold)
         valid0 &= pred["valid0"] & pred["valid1"].gather(1, m0.clamp(0))
@@ -570,6 +578,9 @@ class FlexGlue(nn.Module):
         if ops.is_set(conf.max_distance_px):  # dist and scale average both images
             valid0 &= dist0 < conf.max_distance_px
             valid1 &= dist1 < conf.max_distance_px
+        if torch.is_grad_enabled():
+            scores0 = _sqrt_confidence(torch.where(valid0, products0, 1))
+            scores1 = _sqrt_confidence(torch.where(valid1, products1, 1))
         return {
             "matches0": torch.where(valid0, m0, -1),
             "matches1": torch.where(valid1, m1, -1),
