@@ -550,6 +550,12 @@ def sha256sum(path: Path) -> str:
 def export_descriptor(descriptor, path: Path, size, opset: int):
     # encode() accepts stride-aligned sizes beyond the preprocessing policy.
     size = _export_size(size, FlexGlue.stride)
+    if isinstance(descriptor, DINOv3Descriptor):
+        minimum = descriptor.edge_divisible_by
+        if min(size) < minimum:
+            raise ValueError(
+                f"Descriptor export dimensions must be at least {minimum}."
+            )
     model = DescriptorONNX(descriptor).eval()
     image = torch.rand(1, 3, *size)
     torch.onnx.export(
