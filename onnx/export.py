@@ -69,7 +69,9 @@ import argparse
 import contextlib
 import copy
 import hashlib
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -632,7 +634,12 @@ def export_matcher(
     debug_outputs: bool = False,
     early_stop_layers=None,
 ):
-    """Export a copy of the matcher (the export modifies it in place)."""
+    """Export a copy of the matcher (the export modifies it in place).
+
+    Publish a complete single-file graph by replacement, following destination
+    symlinks and retaining existing permission bits. Other file metadata and ACLs
+    follow the new file and its directory; concurrent writers are unsupported.
+    """
     matcher = copy.deepcopy(matcher)
     output_names = MATCHER_OUTPUTS + (DEBUG_OUTPUTS if debug_outputs else [])
     if early_stop_layers:
@@ -648,27 +655,34 @@ def export_matcher(
     n1 = torch.export.Dim("num_keypoints1", min=2, max=65536)
     dynamic_shapes = {name: None for name in MATCHER_INPUTS}
     dynamic_shapes["kpts0"], dynamic_shapes["kpts1"] = {1: n0}, {1: n1}
-    with exportable(matcher, fused):
-        torch.onnx.export(
-            model,
-            inputs,
-            str(path),
-            input_names=MATCHER_INPUTS,
-            output_names=output_names,
-            dynamic_shapes=dynamic_shapes,
-            opset_version=opset,
-            dynamo=True,
-            external_data=False,
-            custom_translation_table={
-                torch.ops.flexglue.multi_head_attention.default: (
-                    multi_head_attention_onnx
-                ),
-                torch.ops.flexglue.gelu.default: gelu_onnx,
-            },
-        )
-    make_keypoint_dims_dynamic(path)
-    if early_stop_layers:
-        add_early_stopping(path, check_layers, matcher.conf.n_layers)
+    # Publish only a complete graph; preserve an existing destination on failure.
+    path = Path(path).resolve()
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        staged = Path(temporary) / path.name
+        with exportable(matcher, fused):
+            torch.onnx.export(
+                model,
+                inputs,
+                str(staged),
+                input_names=MATCHER_INPUTS,
+                output_names=output_names,
+                dynamic_shapes=dynamic_shapes,
+                opset_version=opset,
+                dynamo=True,
+                external_data=False,
+                custom_translation_table={
+                    torch.ops.flexglue.multi_head_attention.default: (
+                        multi_head_attention_onnx
+                    ),
+                    torch.ops.flexglue.gelu.default: gelu_onnx,
+                },
+            )
+        make_keypoint_dims_dynamic(staged)
+        if early_stop_layers:
+            add_early_stopping(staged, check_layers, matcher.conf.n_layers)
+        if path.exists():
+            shutil.copymode(path, staged)
+        staged.replace(path)
 
 
 def parse_args():
