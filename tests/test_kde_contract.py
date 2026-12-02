@@ -27,6 +27,13 @@ class KDEContractTest(unittest.TestCase):
                     ops.lattice_kde(points, weights, std)
                 index.assert_not_called()
 
+    def test_bandwidth_that_overflows_lattice_storage_is_rejected(self):
+        for batch, std in ((1, 2**-60), (2, 2**-58)):
+            with self.subTest(batch=batch), self.assertRaisesRegex(
+                ValueError, "unrepresentable lattice"
+            ):
+                ops.lattice_kde(torch.zeros(batch, 1, 1), torch.ones(batch, 1), std)
+
     def test_single_point_peak_for_each_coordinate_count(self):
         for dimension in (1, 2, 4):
             with self.subTest(dimension=dimension):
