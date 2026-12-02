@@ -645,7 +645,6 @@ def export_descriptor(descriptor, path: Path, size, opset: int):
         output_names=["features"],
         opset_version=opset,
         dynamo=True,
-        verbose=False,
         external_data=False,
     )
 
@@ -785,7 +784,6 @@ def export_matcher(
             dynamic_shapes=dynamic_shapes,
             opset_version=opset,
             dynamo=True,
-            verbose=False,
             external_data=False,
             custom_translation_table={
                 torch.ops.flexglue.multi_head_attention.default: (
@@ -856,7 +854,6 @@ def main():
         path, t = args.output_dir / "flexglue_descriptor.onnx", time.time()
         export_descriptor(descriptor, path, size, args.opset)
         print_exported(path, t)
-        del descriptor
     matcher = FlexGlue(weights=args.weights, describe=False, mp=None).eval()
     path, t = args.output_dir / args.matcher_name, time.time()
     export_matcher(
