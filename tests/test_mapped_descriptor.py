@@ -45,9 +45,9 @@ class MappedDescriptorTest(unittest.TestCase):
             original = ops.load_into_module
 
             def observed(*args, **kwargs):
-                result = original(*args, **kwargs)
-                assigned.append(result[1])
-                return result
+                used_assignment = original(*args, **kwargs)
+                assigned.append(used_assignment)
+                return used_assignment
 
             with patch("flexglue.descriptor.ConvNeXt", TinyBackbone), patch(
                 "flexglue.descriptor.LinearConvHead", TinyHead

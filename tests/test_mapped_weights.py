@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
+from descriptor_fixture import TinyBackbone, TinyHead, descriptor_state
 from torch import nn
 from weight_fixture import WeightFixture
 
@@ -14,22 +15,6 @@ from flexglue.utils import ops
 
 
 class MappedWeightLoadingTest(WeightFixture):
-    def test_opted_local_mapping(self):
-        raw = {"matcher.x": torch.tensor([1.0]), "extractor.y": torch.tensor([2.0])}
-        torch.save(raw, self.path)
-        mapped = ops._mapped_local_checkpoint(self.path)
-        with patch.object(torch, "load", wraps=torch.load) as load:
-            self.assertTrue(
-                torch.equal(
-                    ops.load_state_dict(self.path, "matcher.", allow_mmap=True)["x"],
-                    raw["matcher.x"],
-                )
-            )
-            kwargs = {"mmap": True} if mapped else {}
-            load.assert_called_once_with(
-                self.path, map_location="cpu", weights_only=True, **kwargs
-            )
-
     def test_private_mapping_and_assignment_activate_when_supported(self):
         private = getattr(mmap, "MAP_PRIVATE", None)
         options = getattr(torch.serialization, "get_default_mmap_options", None)
@@ -55,7 +40,7 @@ class MappedWeightLoadingTest(WeightFixture):
             self.path, map_location="cpu", weights_only=True, mmap=True
         )
         target = nn.Linear(4, 3)
-        _, assigned = ops.load_into_module(
+        assigned = ops.load_into_module(
             target, checkpoint, self.path, allow_assign=True
         )
         self.assertTrue(assigned)
@@ -79,7 +64,7 @@ class MappedWeightLoadingTest(WeightFixture):
         )
         target = nn.Linear(4, 3)
         target.weight.requires_grad_(False)
-        (_, assigned) = ops.load_into_module(
+        assigned = ops.load_into_module(
             target, checkpoint, self.path, allow_assign=True
         )
         self.assertEqual(assigned, can_assign)
@@ -102,7 +87,7 @@ class MappedWeightLoadingTest(WeightFixture):
         torch.save({"weight": torch.ones(3), "weight_copy": torch.ones(3)}, self.path)
         tied = Tied()
         before = tied.weight
-        (_, assigned) = ops.load_into_module(
+        assigned = ops.load_into_module(
             tied,
             ops._read_state_dict(self.path, allow_mmap=True),
             self.path,
@@ -115,7 +100,7 @@ class MappedWeightLoadingTest(WeightFixture):
         source = nn.Linear(4, 3)
         torch.save(source.state_dict(), self.path)
         target = nn.Linear(4, 3, dtype=torch.float64)
-        (_, assigned) = ops.load_into_module(
+        assigned = ops.load_into_module(
             target,
             ops._read_state_dict(self.path, allow_mmap=True),
             self.path,
@@ -175,7 +160,7 @@ class MappedWeightLoadingTest(WeightFixture):
                 for name, value in expected.items():
                     self.assertTrue(torch.equal(state[name], value))
                 target = nn.Linear(4, 3)
-                (_, assigned) = ops.load_into_module(
+                assigned = ops.load_into_module(
                     target, state, self.path, allow_assign=True
                 )
                 self.assertFalse(assigned)
@@ -187,7 +172,7 @@ class MappedWeightLoadingTest(WeightFixture):
                 return super().load_state_dict(state_dict, strict=strict)
 
         legacy = LegacyLinear(4, 3)
-        (_, assigned) = ops.load_into_module(
+        assigned = ops.load_into_module(
             legacy,
             ops._read_state_dict(self.path, allow_mmap=True),
             self.path,
@@ -224,9 +209,7 @@ class MappedWeightLoadingTest(WeightFixture):
                     self.weight = nn.Parameter(torch.zeros(3))
 
             model = OneWeight()
-            (_, assigned) = ops.load_into_module(
-                model, state, self.path, allow_assign=True
-            )
+            assigned = ops.load_into_module(model, state, self.path, allow_assign=True)
             self.assertFalse(assigned)
             with torch.no_grad():
                 model.weight.add_(2)
@@ -239,9 +222,9 @@ class MappedWeightLoadingTest(WeightFixture):
         original = ops.load_into_module
 
         def observed(*args, **kwargs):
-            result = original(*args, **kwargs)
-            assigned.append(result[1])
-            return result
+            used_assignment = original(*args, **kwargs)
+            assigned.append(used_assignment)
+            return used_assignment
 
         torch.save(self.state, self.path)
         mapped = ops._mapped_local_checkpoint(self.path)
@@ -280,27 +263,34 @@ class MappedWeightLoadingTest(WeightFixture):
         )
 
     def test_cross_prefix_checkpoint_alias_disables_assignment(self):
-        class Descriptor(nn.Module):
-            def __init__(
-                self,
-                *,
-                weights,
-                state_dict,
-                mmap_weights,
-                _assign_source_unique,
-                _assign_owned_state,
-                **kwargs,
-            ):
-                super().__init__()
-                self.assign_source_unique = _assign_source_unique
+        matcher_key = "matcher.input_proj.weight"
+        descriptor_key = "extractor.backbone.conv.weight"
+        state = {**self.state, **descriptor_state()}
+        weight = state[descriptor_key]
+        state[descriptor_key] = (
+            state[matcher_key].view(-1)[: weight.numel()].view_as(weight)
+        )
+        loaded = {}
+        read = ops._read_state_dict
 
-        state = {
-            **self.state,
-            "extractor.x": self.state["matcher.input_proj.weight"],
-        }
-        with patch("flexglue.flexglue.DINOv3Descriptor", Descriptor):
+        def capture(*args, **kwargs):
+            checkpoint = read(*args, **kwargs)
+            loaded.update(checkpoint)
+            return checkpoint
+
+        with patch("flexglue.descriptor.ConvNeXt", TinyBackbone), patch(
+            "flexglue.descriptor.LinearConvHead", TinyHead
+        ), patch.object(ops, "_read_state_dict", side_effect=capture):
             actual = self.build(state, describe=True, mmap_weights=True)
-        self.assertFalse(actual.descriptor.assign_source_unique)
+        self.assertEqual(
+            loaded[matcher_key].data_ptr(), loaded[descriptor_key].data_ptr()
+        )
+        for key, parameter in (
+            (matcher_key, actual.input_proj.weight),
+            (descriptor_key, actual.descriptor.backbone.conv.weight),
+        ):
+            self.assertNotEqual(parameter.data_ptr(), loaded[key].data_ptr())
+            torch.testing.assert_close(parameter, loaded[key], rtol=0, atol=0)
         self.assertEqual(actual.loaded_heads, {0, 1, 2})
 
     def test_mmap_option_rejects_nonboolean(self):
@@ -318,9 +308,9 @@ class MappedWeightLoadingTest(WeightFixture):
         original = ops.load_into_module
 
         def observed(*args, **kwargs):
-            result = original(*args, **kwargs)
-            assigned.append(result[1])
-            return result
+            used_assignment = original(*args, **kwargs)
+            assigned.append(used_assignment)
+            return used_assignment
 
         with patch.object(ops, "load_into_module", side_effect=observed):
             actual = self.build(state, mmap_weights=True)

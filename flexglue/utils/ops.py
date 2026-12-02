@@ -31,12 +31,10 @@ def _read_state_dict(weights: str, *, allow_mmap: bool = False) -> dict:
     return torch.hub.load_state_dict_from_url(weights, map_location="cpu")
 
 
-def load_state_dict(
-    weights: str, prefix: str, *, state_dict=None, allow_mmap: bool = False
-) -> dict:
+def load_state_dict(weights: str, prefix: str, *, state_dict=None) -> dict:
     """Load or reuse a CPU state dict and keep the entries under prefix."""
     if state_dict is None:
-        state_dict = _read_state_dict(weights, allow_mmap=allow_mmap)
+        state_dict = _read_state_dict(weights)
     state_dict = {
         k[len(prefix) :]: v for k, v in state_dict.items() if k.startswith(prefix)
     }
@@ -66,9 +64,7 @@ def _can_assign(module, state_dict: dict) -> bool:
     if not _unique_storage(target.values()) or not _unique_storage(state_dict.values()):
         return False
     for name, source in state_dict.items():
-        destination = target.get(name)
-        if destination is None or not isinstance(source, torch.Tensor):
-            return False
+        destination = target[name]
         if (
             source.device != destination.device
             or source.dtype != destination.dtype
@@ -89,7 +85,7 @@ def load_into_module(
     strict: bool = True,
     source_unique: bool = True,
     allow_assign: bool = False,
-):
+) -> bool:
     """Assign only an exact, untied CPU/FP32 mapped subset during construction."""
     assign = (
         allow_assign
@@ -99,10 +95,10 @@ def load_into_module(
         and _can_assign(module, state_dict)
     )
     if assign:
-        incompatible = module.load_state_dict(state_dict, strict=strict, assign=True)
+        module.load_state_dict(state_dict, strict=strict, assign=True)
     else:
-        incompatible = module.load_state_dict(state_dict, strict=strict)
-    return incompatible, assign
+        module.load_state_dict(state_dict, strict=strict)
+    return assign
 
 
 def normalize_keypoints(kpts: torch.Tensor, size: torch.Tensor) -> torch.Tensor:
