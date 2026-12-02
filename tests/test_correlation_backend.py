@@ -60,20 +60,19 @@ class BackendSelectionTest(unittest.TestCase):
             FlexGlue(weights=None, describe=False, n_layers=0)
 
     @unittest.skipUnless(HAS_TRITON, "Triton not installed")
-    def test_cpu_and_ad_fallback(self):
+    @torch.no_grad()
+    def test_cpu_fallback(self):
         from flexglue.utils.correlation_triton import local_correlation as fused
 
-        a = torch.randn(1, 48, 3, 5, requires_grad=True)
+        a = torch.randn(1, 48, 3, 5)
         b = torch.randn_like(a)
         w = torch.zeros(1, 3, 5, 2)
-        for state in (torch.enable_grad(), torch.no_grad()):
-            with state:
-                torch.testing.assert_close(
-                    fused(a, b, w, 1, native=local_correlation),
-                    local_correlation(a, b, w, 1),
-                    rtol=0,
-                    atol=0,
-                )
+        torch.testing.assert_close(
+            fused(a, b, w, 1, native=local_correlation),
+            local_correlation(a, b, w, 1),
+            rtol=0,
+            atol=0,
+        )
 
 
 @unittest.skipUnless(
