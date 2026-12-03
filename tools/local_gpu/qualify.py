@@ -29,12 +29,12 @@ from references import correlation_control, legacy_lattice_kde, selected_root_co
 HERE = Path(__file__).resolve().parent
 FIXTURE_SHA = "524a5aa6d202da43aaf47d0a614b54e2ff9d9583861025fb555253c7ac103322"
 PROFILES = {
-    19: ("kde", None, False, "5f154fb31d061b38c0686b992a08af32f0f52f2c"),
-    74: ("kde", None, False, "0e1dd5c128eeca125add461669f8eef6169d90b8"),
-    75: ("endpoints", None, False, "50414e98d7517ac433c5bcead498079fa6776402"),
-    22: ("readout", "native", False, "95f8a2c62107c4366456f548c0f29decec809f71"),
-    23: ("readout", "promoted", False, "90b86dc2a7b8ea716dabae7083afff235beaac4b"),
-    24: ("readout", "promoted", True, "d5d78a0cb5c4432c0f1bab8da7a9f15baf54c79f"),
+    19: ("kde", None, False, "2a0fe3bbbc82cd474523492b083f4ebd8b5f282b"),
+    74: ("kde", None, False, "cef2b74922e1884d57d22160afd32e7f96820b65"),
+    75: ("endpoints", None, False, "e1c1bd99554fa10158b49b90bd322c7914ec578b"),
+    22: ("readout", "native", False, "c84fc7c15c0ec142b4c605e9ade04ca91d43acb9"),
+    23: ("readout", "promoted", False, "241d57434b1de6eba77da67a7d21e4f953b00e69"),
+    24: ("readout", "promoted", True, "d2493c4be2665c13b83b309e2dd0b77b56b862d5"),
     25: ("features", None, False, "53d6292a3e43d381fd22bbf4ce6af34e6c336a5c"),
     26: ("refiner", None, True, "a746a07e739baba98136b037702ef0cb7dc83631"),
     36: ("covariance", None, False, "1d98a6fb9f12ba8e1102261d4f8765ef5cf1baa8"),

@@ -22,12 +22,12 @@ python -c 'import sys, torch, triton; print(sys.version); print("Torch", torch._
 
 | Family | Fork PR and pinned head prefix | Owning gate |
 | --- | --- | --- |
-| Sampling | #19 `5f154fb31d06` | Native lattice tent/blur arithmetic, gradients and seeded actual-sampler output/RNG parity. |
-| Sampling | #74 `0e1dd5c128ee` | Same helper and actual-sampler contracts with delayed address storage; child of #19. |
-| Sampling | #75 `50414e98d751` | Delayed endpoint materialization, seeded full-output/RNG parity against the legacy KDE and full-materialization controls. Independent of #19/#74. |
-| Readout | #22 `95f8a2c62107` | Native selected-root differentiation and recovered BF16 actual-head fixture; child of correctness owner #45. |
-| Readout | #23 `90b86dc2a7b8` | FP16/BF16-to-FP32 policy and original FP16 CUDA failure regression; child of #22. |
-| Readout | #24 `d5d78a0cb5c4` | Eligible Triton launch, rectangular exact-512 fixture and fallback/gradient/compiled delegation; child of #23. |
+| Sampling | #19 `2a0fe3bbbc82` | Native lattice tent/blur arithmetic, gradients and seeded actual-sampler output/RNG parity. |
+| Sampling | #74 `cef2b74922e1` | Same helper and actual-sampler contracts with delayed address storage; child of #19. |
+| Sampling | #75 `e1c1bd99554f` | Delayed endpoint materialization, seeded full-output/RNG parity against the legacy KDE and full-materialization controls. Independent of #19/#74. |
+| Readout | #22 `c84fc7c15c0e` | Native selected-root differentiation and recovered BF16 actual-head fixture; child of correctness owner #45. |
+| Readout | #23 `241d57434b1d` | FP16/BF16-to-FP32 policy and original FP16 CUDA failure regression; child of #22. |
+| Readout | #24 `d2493c4be266` | Eligible Triton launch, rectangular exact-512 fixture and fallback/gradient/compiled delegation; child of #23. |
 | Refinement | #25 `53d6292a3e43` | Actual compiled selected-feature cache across pair generations; child of grid owner #57. |
 | Refinement | #26 `a746a07e739b` | Native/fused/fallback correlation, actual eight-block consumers and gradients; child of lifetime owner #58. |
 | Covariance | #36 `1d98a6fb9f12` | Stored FP32 precision inversion, actual two-stage consumer and fullgraph-compiled forward; separate fork-main line. |
