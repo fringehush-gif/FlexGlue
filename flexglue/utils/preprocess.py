@@ -32,7 +32,7 @@ def image_sizes(images: Images) -> torch.Tensor:
         # Scalar fills stay on device, without a host tensor transfer.
         wh = [im.new_full((len(im),), s, dtype=dtype) for s in im.shape[-2:][::-1]]
         sizes.append(torch.stack(wh, -1))
-    return sizes[0] if len(sizes) == 1 else torch.cat(sizes)
+    return torch.cat(sizes)
 
 
 def resize_images(
