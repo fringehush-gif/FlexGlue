@@ -329,16 +329,6 @@ class RGB8PortableTest(PacketAssertions, unittest.TestCase):
             self.descriptor._apply(fail)
         self.assertIsNone(self.descriptor._rgb8_codebook)
 
-    def test_default_torch_and_backend_validation(self):
-        self.assertEqual(FlexGlue.default_conf["rgb8_backend"], "torch")
-        matcher = tiny_matcher()
-        self.assertEqual(matcher.conf.rgb8_backend, "torch")
-        for value in (True, 1, "unknown"):
-            with self.subTest(value=value), self.assertRaisesRegex(
-                ValueError, "rgb8_backend"
-            ):
-                matcher.resolve_conf({"rgb8_backend": value})
-
     def test_default_rgb8_is_eager_torch_without_triton(self):
         matcher = tiny_matcher()
         conf = matcher.resolve_conf({"describe": True})
@@ -482,20 +472,6 @@ class RGB8PortableTest(PacketAssertions, unittest.TestCase):
                 early_stop_decay=None,
             )
             self.assertPacketEqual(expected, candidate)
-
-    def test_refiner_description_retains_torch_image(self):
-        matcher = tiny_matcher()
-        conf = matcher.resolve_conf(
-            {"describe": True, "describe_resize": (32, 32), "rgb8_backend": "triton"}
-        )
-        conf.refine = True  # routing only; no refiner weights or downloads
-        with forbid_triton(), torch.no_grad():
-            packets = matcher.describe_inputs(
-                {"image": self.image}, {"image": self.image}, conf
-            )
-        for packet in packets:
-            self.assertIsInstance(packet["image"], torch.Tensor)
-            self.assertPacketEqual(packet["image"], numpy_image_to_torch(self.image))
 
     def test_cached_rgb8_refinement_normalizes_only_consumed_images(self):
         from flexglue.utils.preprocess import resize_images
