@@ -13,12 +13,14 @@ on:
       - "onnx/**"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
+      - "tests/test_distances.py"
   pull_request:
     paths:
       - "flexglue/**"
       - "onnx/**"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
+      - "tests/test_distances.py"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -50,6 +52,9 @@ jobs:
         with:
           path: ~/.cache/torch/hub/checkpoints
           key: flexglue-weights-v0.1
+
+      - name: Check exact squared distances
+        run: python -m unittest discover -s tests -p test_distances.py -v
 
       - name: Export the descriptor and float32 matcher
         run: python onnx/export.py --output_dir /tmp/flexglue_onnx
