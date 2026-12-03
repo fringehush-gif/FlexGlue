@@ -405,11 +405,3 @@ If you use any ideas from the paper or code from this repo, please consider citi
   year      = {2026}
 }
 ```
-
-### RGB8 preparation benchmark
-
-Run `python benchmarks/benchmark_rgb8.py --help` for selectable Torch and optional
-Triton preparation measurements. Historical [Torch](https://github.com/fringehush-gif/FlexGlue/blob/48b25d2ecd83f51da288b440cfb9f2b08bf9e4e4/benchmarks/rgb8_torch.json)
-and [Triton](https://github.com/fringehush-gif/FlexGlue/blob/48b25d2ecd83f51da288b440cfb9f2b08bf9e4e4/benchmarks/rgb8_triton.json)
-reports retain their original source, environment and measurement scope. They
-are earlier observations, not measurements of the current source.
