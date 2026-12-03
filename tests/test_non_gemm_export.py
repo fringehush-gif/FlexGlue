@@ -58,9 +58,7 @@ class NonGemmMatcherExportTest(unittest.TestCase):
                         for k, count in ((2, n0), (3, n1)):
                             points = torch.arange(count, dtype=torch.float32) + 3
                             inputs[k] = torch.stack((points, points), -1)[None]
-                        inputs[6], inputs[7] = torch.tensor(0.0), torch.tensor(
-                            float("inf")
-                        )
+                        inputs[6] = torch.tensor(0.0)
                         data = [
                             {
                                 "features": inputs[k],
@@ -69,30 +67,32 @@ class NonGemmMatcherExportTest(unittest.TestCase):
                             }
                             for k in (0, 1)
                         ]
-                        pred = model.match(
-                            *data,
-                            sparse=True,
-                            exact_nn=True,
-                            filter_threshold=inputs[6],
-                            max_distance_px=inputs[7],
-                        )
-                        outputs = session.run(
-                            None,
-                            {
-                                key: value.numpy()
-                                for key, value in zip(
-                                    self.export.MATCHER_INPUTS, inputs
+                        retained = []
+                        for limit in (64.0, 0.01):
+                            with self.subTest(shape=(n0, n1), limit=limit):
+                                inputs[7] = torch.tensor(limit)
+                                pred = model.match(
+                                    *data,
+                                    sparse=True,
+                                    filter_threshold=inputs[6],
+                                    max_distance_px=inputs[7],
                                 )
-                            },
-                        )
-                        self.assertGreater(int((pred["matches0"] >= 0).sum()), 0)
-                        self.assertTrue(
-                            torch.equal(torch.from_numpy(outputs[0]), pred["matches0"])
-                        )
-                        for result, expected in zip(
-                            outputs[1:],
-                            (pred["matching_scores0"], pred["covisibility_score"]),
-                        ):
-                            torch.testing.assert_close(
-                                torch.from_numpy(result), expected, rtol=1e-4, atol=1e-5
-                            )
+                                feeds = dict(
+                                    zip(
+                                        self.export.MATCHER_INPUTS,
+                                        (x.numpy() for x in inputs),
+                                    )
+                                )
+                                indices, *scores = map(
+                                    torch.from_numpy, session.run(None, feeds)
+                                )
+                                retained.append(int((indices >= 0).sum()))
+                                self.assertTrue(torch.equal(indices, pred["matches0"]))
+                                expected = [
+                                    pred["matching_scores0"],
+                                    pred["covisibility_score"],
+                                ]
+                                torch.testing.assert_close(
+                                    scores, expected, rtol=1e-4, atol=1e-5
+                                )
+                        self.assertGreater(retained[0], retained[1])

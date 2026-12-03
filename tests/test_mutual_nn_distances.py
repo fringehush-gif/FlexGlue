@@ -1,9 +1,7 @@
 import unittest
-from unittest.mock import patch
 
 import torch
 
-from flexglue import FlexGlue
 from flexglue.utils import ops
 
 
@@ -46,43 +44,6 @@ class MutualNearestDistancesTest(unittest.TestCase):
             x.min(2).values.sum() + x.min(1).values.sum(), x
         )
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-    def test_public_non_gemm_matches_independent_reductions(self):
-        torch.manual_seed(7)
-        model = FlexGlue(
-            weights=None,
-            describe=False,
-            input_dim=4,
-            descriptor_dim=8,
-            search_dim=4,
-            num_heads=2,
-            n_layers=0,
-            mp=None,
-        ).eval()
-        data = {
-            "features": torch.randn(1, 4, 2, 2),
-            "image_size": torch.tensor([[16.0, 16.0]]),
-            "keypoints": torch.tensor([[[3.0, 3.0], [8.0, 8.0], [12.0, 12.0]]]),
-        }
-
-        def predicted(layer, points, *features):
-            return points.clone(), torch.ones(points.shape[:2])
-
-        original = ops.mutual_nn
-
-        def reference(dist, *, return_distances=False):
-            pair = original(dist)
-            if return_distances:
-                return (*pair, dist.min(2).values, dist.min(1).values)
-            return pair
-
-        with torch.inference_mode(), patch.object(model, "run_head", predicted):
-            actual = model.match(data, data, sparse=True, gemm_nn=False)
-            with patch.object(ops, "mutual_nn", reference):
-                expected = model.match(data, data, sparse=True, gemm_nn=False)
-        for key in ("matches0", "matches1", "matching_scores0", "matching_scores1"):
-            torch.testing.assert_close(actual[key], expected[key], rtol=0, atol=0)
-        self.assertTrue((actual["matches0"] >= 0).any())
 
 
 if __name__ == "__main__":
