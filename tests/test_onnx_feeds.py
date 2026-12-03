@@ -146,6 +146,7 @@ class MatcherFeedTest(unittest.TestCase):
             DEBUG_OUTPUTS=["p2d0_i1", "confidence0", "p2d1_i0", "confidence1"],
             MATCHER_OUTPUTS=["matches0", "mscores0", "covisibility_score"],
             export_matcher=lambda *a, **kw: None,
+            read_early_stop_layers=lambda graphs: [],
         )
         spec = importlib.util.spec_from_file_location("check_test", PATH / "check.py")
         check = importlib.util.module_from_spec(spec)
@@ -171,9 +172,7 @@ class MatcherFeedTest(unittest.TestCase):
 
         matcher = Session(early=True)
         debug = Debug()
-        sessions = types.SimpleNamespace(
-            matcher=matcher, debug=debug, early_stop=True, early_stop_comparable=True
-        )
+        sessions = types.SimpleNamespace(matcher=matcher, debug=debug, early_stop=True)
         features = [
             {
                 "features": torch.zeros(1, 2, 64, 64),

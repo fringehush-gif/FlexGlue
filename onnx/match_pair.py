@@ -181,7 +181,7 @@ def match(
         early_stop_decay: for matchers exported with --early_stop_layers,
             reject the pair after layer k without running the remaining layers
             if its covisibility score is below
-            min_covisibility * (1 - early_stop_decay) ** (9 - k).
+            min_covisibility * (1 - early_stop_decay) ** (n_layers - k).
 
     Returns:
         matches: (K, 2) indices into kpts0 and kpts1.
