@@ -12,6 +12,8 @@ on:
       - "flexglue/**"
       - "onnx/**"
       - "tests/test_sparse_empty.py"
+      - "tests/test_non_gemm_export.py"
+      - "tests/onnx_test_utils.py"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
   pull_request:
@@ -19,6 +21,8 @@ on:
       - "flexglue/**"
       - "onnx/**"
       - "tests/test_sparse_empty.py"
+      - "tests/test_non_gemm_export.py"
+      - "tests/onnx_test_utils.py"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
 
@@ -51,6 +55,9 @@ jobs:
 
       - name: Check empty sparse matching outputs
         run: python -m unittest discover -s tests -p test_sparse_empty.py -v
+
+      - name: Check non-GEMM export and dynamic runtime
+        run: python -m unittest discover -s tests -p test_non_gemm_export.py -v
 
       - name: Cache the weights
         uses: actions/cache@v4
