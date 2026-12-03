@@ -58,65 +58,33 @@ class DetectorDtypeTest(unittest.TestCase):
         self.assertEqual(seen, [[False, False], [False, False]])
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
-    def test_numpy_uses_detector_floating_state(self):
+    def test_numpy_detector_geometry_runs_real_matcher(self):
         class Detector(nn.Module):
-            def __init__(self, dtype, mode):
+            def __init__(self, dtype, mode, size_dtype):
                 super().__init__()
-                self.register_buffer("counter", torch.zeros((), dtype=torch.int64))
-                self.mode = mode
-                self.seen = []
+                if mode != "stateless":
+                    self.register_buffer("counter", torch.zeros((), dtype=torch.int64))
                 if mode == "parameter":
                     self.conv = nn.Conv2d(3, 2, 1, bias=False).to(dtype=dtype)
                 elif mode == "buffer":
                     self.register_buffer("kernel", torch.ones(2, 3, 1, 1, dtype=dtype))
+                self.mode = mode
+                self.size_dtype = size_dtype
+                self.seen = []
+                self.outputs = []
 
             def extract(self, image):
-                self.seen.append((image.dtype, image.device))
+                self.seen.append((image.dtype, image.device.type))
                 if self.mode == "parameter":
-                    result = self.conv(image.unsqueeze(0))
+                    response = self.conv(image.unsqueeze(0))
                 else:
                     kernel = (
                         self.kernel
                         if self.mode == "buffer"
                         else image.new_ones(2, 3, 1, 1)
                     )
-                    result = F.conv2d(image.unsqueeze(0), kernel)
-                return {"keypoints": result.mean(dim=(-2, -1)).unsqueeze(1)}
-
-        image = np.arange(8 * 7 * 3, dtype=np.uint8).reshape(8, 7, 3)
-        for dtype, mode in (
-            (torch.float16, "parameter"),
-            (torch.float64, "parameter"),
-            (torch.float64, "buffer"),
-            (torch.float32, "integer"),
-            (torch.float32, "stateless"),
-        ):
-            with self.subTest(dtype=dtype, mode=mode):
-                detector = Detector(dtype, mode).eval()
-                if mode == "stateless":
-                    del detector._buffers["counter"]
-                matcher = tiny_matcher()
-                with torch.inference_mode(), patch.object(
-                    matcher, "match", side_effect=lambda *data, **kw: data
-                ):
-                    packet = matcher.match_pair(image, image, detector=detector)
-                self.assertEqual([v[0] for v in detector.seen], [dtype, dtype])
-                self.assertEqual([v[1].type for v in detector.seen], ["cpu", "cpu"])
-                self.assertEqual(packet[0]["keypoints"].shape, (1, 1, 2))
-                self.assertTrue(torch.isfinite(packet[0]["keypoints"]).all())
-
-    def test_numpy_detector_geometry_runs_real_matcher(self):
-        class Detector(nn.Module):
-            def __init__(self, dtype, size_dtype):
-                super().__init__()
-                self.conv = nn.Conv2d(3, 2, 1, bias=False).to(dtype=dtype)
-                self.size_dtype = size_dtype
-                self.seen = []
-                self.outputs = []
-
-            def extract(self, image):
-                self.seen.append(image.dtype)
-                response = self.conv(image.unsqueeze(0)).mean((-2, -1))
+                    response = F.conv2d(image.unsqueeze(0), kernel)
+                response = response.mean((-2, -1))
                 scale = response.new_tensor([image.shape[-1] - 1, image.shape[-2] - 1])
                 output = {
                     "keypoints": (response.sigmoid() * scale).unsqueeze(1),
@@ -132,11 +100,17 @@ class DetectorDtypeTest(unittest.TestCase):
                 return output
 
         image = np.arange(8 * 7 * 3, dtype=np.uint8).reshape(8, 7, 3)
-        for dtype in (torch.float16, torch.float64):
-            for size_dtype in (None, dtype, torch.int64):
-                with self.subTest(dtype=dtype, size_dtype=size_dtype):
+        for dtype, mode, size_dtypes in (
+            (torch.float16, "parameter", (None, torch.float16, torch.int64)),
+            (torch.float64, "parameter", (None, torch.float64, torch.int64)),
+            (torch.float64, "buffer", (None,)),
+            (torch.float32, "integer", (None,)),
+            (torch.float32, "stateless", (None,)),
+        ):
+            for size_dtype in size_dtypes:
+                with self.subTest(dtype=dtype, mode=mode, size_dtype=size_dtype):
                     matcher = tiny_matcher()
-                    detector = Detector(dtype, size_dtype).eval()
+                    detector = Detector(dtype, mode, size_dtype).eval()
                     # Observe the handoff while retaining the real matching consumer.
                     with torch.inference_mode(), patch.object(
                         matcher, "match", wraps=matcher.match
@@ -152,7 +126,7 @@ class DetectorDtypeTest(unittest.TestCase):
                             min_covisibility=0.0,
                         )
                     match.assert_called_once()
-                    self.assertEqual(detector.seen, [dtype, dtype])
+                    self.assertEqual(detector.seen, [(dtype, "cpu")] * 2)
                     for packet, original in zip(match.call_args.args, detector.outputs):
                         for key in ("keypoints", "image_size"):
                             if key in original:
