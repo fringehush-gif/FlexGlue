@@ -633,7 +633,9 @@ def _reject_compiled(callable_, description):
         raise ValueError(f"Export requires an uncompiled {description}.")
 
 
-def export_descriptor(descriptor, path: Path, size, opset: int):
+def export_descriptor(
+    descriptor, path: Path, size, opset: int, *, external_data: bool = False
+):
     _reject_compiled(descriptor.encode, "descriptor encode method")
     model = DescriptorONNX(descriptor).eval()
     image = torch.rand(1, 3, *size)
@@ -645,7 +647,7 @@ def export_descriptor(descriptor, path: Path, size, opset: int):
         output_names=["features"],
         opset_version=opset,
         dynamo=True,
-        external_data=False,
+        external_data=external_data,
     )
 
 
@@ -806,6 +808,14 @@ def parse_args():
     parser.add_argument("--size", type=int, nargs=2, default=[512, 512])
     parser.add_argument("--opset", type=int, default=18)
     parser.add_argument(
+        "--descriptor_external_data",
+        action="store_true",
+        help=(
+            "Write descriptor weights to a .onnx.data file. Use a fresh directory. "
+            "Keep the descriptor .onnx and .onnx.data from the same export together."
+        ),
+    )
+    parser.add_argument(
         "--fp16",
         action="store_true",
         help="Cast the transformer layers of the matcher to float16 (for CUDA).",
@@ -852,7 +862,13 @@ def main():
     if not args.matcher_only:
         descriptor = DINOv3Descriptor(weights=args.weights, resize=size).eval()
         path, t = args.output_dir / "flexglue_descriptor.onnx", time.time()
-        export_descriptor(descriptor, path, size, args.opset)
+        export_descriptor(
+            descriptor,
+            path,
+            size,
+            args.opset,
+            external_data=args.descriptor_external_data,
+        )
         print_exported(path, t)
     matcher = FlexGlue(weights=args.weights, describe=False, mp=None).eval()
     path, t = args.output_dir / args.matcher_name, time.time()
