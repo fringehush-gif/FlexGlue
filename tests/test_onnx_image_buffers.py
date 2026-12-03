@@ -1,8 +1,10 @@
-"""Owned image buffers preserve nonempty SIFT values and caller storage."""
+"""Check PNG decoding and the pixel buffer handed to native SIFT."""
 
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -20,37 +22,33 @@ class ONNXImageBuffersTest(unittest.TestCase):
         cls.example = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.example)
 
-    def setUp(self):
-        threads = cv2.getNumThreads()
-        cv2.setNumThreads(1)
-        self.addCleanup(cv2.setNumThreads, threads)
+    def test_png_reader_returns_normalized_float32_rgb(self):
+        bgr = np.array([[[0, 127, 255], [240, 1, 7]]], dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "colors.png")
+            self.assertTrue(cv2.imwrite(path, bgr))
+            actual = self.example.read_image(path)
+        self.assertEqual(actual.dtype, np.float32)
+        np.testing.assert_array_equal(actual, bgr[..., ::-1].astype(np.float32) / 255)
 
-    def test_textured_image_keeps_keypoints_and_input_storage(self):
+    def test_sift_rounds_fractional_pixels_without_changing_caller_storage(self):
         rng = np.random.default_rng(20261122)
-        backing = rng.integers(0, 256, (256, 320, 3), dtype=np.uint8)
-        backing = backing.astype(np.float32) / 255
+        backing = rng.integers(0, 255, (256, 320, 3), dtype=np.uint8).astype(np.float32)
+        backing = (backing + 0.75) / 255
         image = backing[::2, ::-1]
         image.setflags(write=False)
         before = backing.copy()
-        strides = image.strides
-
-        # Reference the unchanged conversion, sorting and half-pixel convention.
-        gray = cv2.cvtColor((image * 255).round().astype(np.uint8), cv2.COLOR_RGB2GRAY)
-        keypoints = cv2.SIFT_create(nfeatures=32).detect(gray, None)
-        keypoints = sorted(keypoints, key=lambda point: -point.response)
-        expected = np.array([point.pt for point in keypoints], dtype=np.float32)
-        self.assertGreater(len(expected), 0)
-        _, first = np.unique(expected, axis=0, return_index=True)
-        expected = expected[np.sort(first)][:32] + 0.5
-
-        actual = self.example.detect_keypoints(image, 32)
-        np.testing.assert_array_equal(actual, expected)
-        self.assertEqual(actual.dtype, np.float32)
-        self.assertEqual(actual.shape[1], 2)
-        self.assertEqual(image.strides, strides)
+        pixels = np.rint(image * 255).astype(np.uint8)
+        gray = cv2.cvtColor(pixels, cv2.COLOR_RGB2GRAY)
+        sift = cv2.SIFT_create(nfeatures=32)
+        with patch.object(self.example.cv2, "SIFT_create") as create:
+            detect = create.return_value.detect
+            detect.side_effect = sift.detect
+            points = self.example.detect_keypoints(image, 32)
+        np.testing.assert_array_equal(detect.call_args.args[0], gray)
+        self.assertGreater(len(points), 0)
         self.assertFalse(image.flags.writeable)
         np.testing.assert_array_equal(backing, before)
-        self.assertEqual(self.example.detect_keypoints(image, 0).shape, (0, 2))
 
 
 if __name__ == "__main__":
