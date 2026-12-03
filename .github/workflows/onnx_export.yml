@@ -9,12 +9,14 @@ on:
   push:
     branches: [main]
     paths:
+      - "tests/test_refiner_sequence.py"
       - "flexglue/**"
       - "onnx/**"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
   pull_request:
     paths:
+      - "tests/test_refiner_sequence.py"
       - "flexglue/**"
       - "onnx/**"
       - "requirements.txt"
@@ -59,6 +61,9 @@ jobs:
           python onnx/check.py --cpu \
             --descriptor /tmp/flexglue_onnx/flexglue_descriptor.onnx \
             --matcher /tmp/flexglue_onnx/flexglue_matcher.onnx
+
+      - name: Check refiner block sequencing
+        run: python -m unittest discover -s tests -p test_refiner_sequence.py -v
 
       # Check after every layer but the first and the last, as FlexGlue does,
       # so that check.py also compares the outputs with early stopping.
