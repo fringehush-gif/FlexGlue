@@ -41,6 +41,7 @@ import torch
 # Also run from a clone of the repository without installing it.
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 from export import DEBUG_OUTPUTS, MATCHER_OUTPUTS, export_matcher  # noqa: E402
+from match_pair import matcher_input_feeds  # noqa: E402
 
 from flexglue import DINOv3Descriptor, FlexGlue  # noqa: E402
 from flexglue.flexglue import WEIGHTS_URL  # noqa: E402
@@ -289,6 +290,7 @@ def check_matches(sessions, matcher, features, kpts, min_covisibility, tol, timi
     match_feeds = feeds
     if sessions.early_stop:  # early_stop_decay=1 never stops early
         match_feeds = {**feeds, "early_stop_decay": np.array(1.0, np.float32)}
+    match_feeds = matcher_input_feeds(sessions.matcher, match_feeds)
     outputs = sessions.matcher.run(None, match_feeds)
     ok, message = compare_matches(pred, outputs, tol)
     if min_covisibility == 0:  # otherwise, the points may not be computed
@@ -309,10 +311,10 @@ def check_matches(sessions, matcher, features, kpts, min_covisibility, tol, timi
         if sessions.early_stop_comparable:
             for decay in EARLY_STOP_DECAYS:
                 ok &= check_early_stop(
-                    sessions.matcher, matcher, features, kpts, feeds, decay, tol
+                    sessions.matcher, matcher, features, kpts, match_feeds, decay, tol
                 )
         else:
-            print_early_stop(sessions.matcher, feeds, early_stop_decay=0.5)
+            print_early_stop(sessions.matcher, match_feeds, early_stop_decay=0.5)
     return bool(ok)
 
 
