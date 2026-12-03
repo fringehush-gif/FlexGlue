@@ -136,3 +136,72 @@ class SamplingValidityTest(unittest.TestCase):
         for leaf in leaves:
             self.assertIsNotNone(leaf.grad)
             self.assertTrue(torch.equal(leaf.grad, torch.zeros_like(leaf)))
+
+    def test_half_empty_rows_return_unique_indices(self):
+        cases = (
+            torch.zeros(2, 4, dtype=torch.float16),
+            torch.tensor([[0, 0.25, 0.5, 0.75], [0, 0, 0, 0]], dtype=torch.float16),
+        )
+        for weights in cases:
+            with self.subTest(weights=weights), torch.random.fork_rng(devices=[]):
+                before = weights.clone()
+                indices, xy_indices = ops.sample_cells(weights, 3)
+                self.assertEqual(indices.shape, (2, 3))
+                self.assertEqual(xy_indices.shape, (2, 3, 2))
+                for row in indices:
+                    self.assertEqual(row.unique().numel(), 3)
+                    self.assertTrue(((row >= 0) & (row < 4)).all())
+                self.assertTrue(torch.equal(weights, before))
+
+    def test_valid_half_rows_keep_seeded_values_rng_and_subnormals(self):
+        cases = (
+            torch.tensor(
+                [[0.125, 0.25, 0.5, 1], [0.75, 0.25, 0.5, 1]], dtype=torch.float16
+            ),
+            torch.tensor([[1, 2, 4, 8], [16, 8, 4, 2]], dtype=torch.float16) * 2**-24,
+            torch.tensor([[0, 0.25, 0.5, 0.75], [1, 0, 0, 0]], dtype=torch.float16),
+            torch.tensor([[0, 1, 2, 4], [1, 0, 0, 0]], dtype=torch.float16) * 2**-24,
+        )
+        self.assertEqual(cases[1].min().item(), 2**-24)
+        for weights in cases:
+            with self.subTest(weights=weights), torch.random.fork_rng(devices=[]):
+                before = weights.clone()
+                torch.random.default_generator.manual_seed(31)
+                expected = torch.multinomial(
+                    weights.clamp_min(1e-12), 3, replacement=False
+                )
+                expected_rng = torch.get_rng_state().clone()
+                torch.random.default_generator.manual_seed(31)
+                actual, _ = ops.sample_cells(weights, 3)
+                self.assertTrue(torch.equal(actual, expected))
+                self.assertTrue(torch.equal(torch.get_rng_state(), expected_rng))
+                self.assertTrue(torch.equal(weights, before))
+
+    def test_public_half_rejection_without_kde(self):
+        with torch.no_grad():
+            self.model.heads[0].to_search.weight.zero_()
+            self.model.heads[0].to_search.bias.fill_(1)
+        data = {
+            "features": torch.zeros(1, 4, 4, 4),
+            "image_size": torch.tensor([[32.0, 32.0]]),
+        }
+        for dtype, balanced in (
+            (torch.float32, False),
+            (torch.bfloat16, False),
+            (torch.float16, False),
+            (torch.float16, True),
+        ):
+            with self.subTest(dtype=dtype, kde_balance=balanced), torch.no_grad():
+                with torch.autocast("cpu", dtype=dtype, enabled=dtype != torch.float32):
+                    result = self.model.match(
+                        data,
+                        data,
+                        max_num_samples=4,
+                        kde_balance=balanced,
+                        max_distance_px=0,
+                        filter_threshold=0.5,
+                    )
+                self.assertEqual(result["matches0"].shape, (1, 4))
+                self.assertTrue((result["matches0"] == -1).all())
+                self.assertTrue((result["matching_scores0"] == 0).all())
+                self.assertEqual(result["matching_scores0"].dtype, dtype)
