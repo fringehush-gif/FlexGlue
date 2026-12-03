@@ -201,10 +201,17 @@ class TorchRGB8PortableTest(PacketAssertions, unittest.TestCase):
     def test_backend_validation_and_default(self):
         self.assertEqual(FlexGlue.default_conf["rgb8_backend"], "torch")
         matcher = tiny_matcher()
-        for invalid in (False, "auto", "cuda", 1):
-            with self.assertRaisesRegex(ValueError, "rgb8_backend"):
+        self.assertEqual(matcher.conf.rgb8_backend, "torch")
+        invalid_backends = (False, "auto", "cuda", 1)
+        for invalid in (*invalid_backends, True, "unknown"):
+            with self.subTest(resolver=invalid), self.assertRaisesRegex(
+                ValueError, "rgb8_backend"
+            ):
                 matcher.resolve_conf({"rgb8_backend": invalid})
-            with self.assertRaisesRegex(ValueError, "rgb8_backend"):
+        for invalid in invalid_backends:
+            with self.subTest(constructor=invalid), self.assertRaisesRegex(
+                ValueError, "rgb8_backend"
+            ):
                 FlexGlue(weights=None, describe=False, rgb8_backend=invalid)
         with self.assertRaisesRegex(ValueError, "backend"):
             tiny_descriptor().describe_rgb8(
@@ -244,6 +251,7 @@ class TorchRGB8PortableTest(PacketAssertions, unittest.TestCase):
                         {"image": image}, {"image": image}, conf
                     )
                     for packet in packets:
+                        self.assertIsInstance(packet["image"], torch.Tensor)
                         self.assertPacketEqual(tensor, packet["image"])
 
     def test_explicit_backend_reaches_descriptor(self):
