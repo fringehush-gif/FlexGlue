@@ -95,13 +95,15 @@ class SamplingValidityTest(unittest.TestCase):
             weights = torch.tensor([[0, 0.1, 0.4, 0.5], [1, 0, 0, 0]], dtype=dtype)
             before = weights.clone()
             for limit in (1, 4, 8):
-                with self.subTest(dtype=dtype, limit=limit), torch.random.fork_rng():
-                    torch.manual_seed(20261122)
+                with self.subTest(dtype=dtype, limit=limit), torch.random.fork_rng(
+                    devices=[]
+                ):
+                    torch.random.default_generator.manual_seed(20261122)
                     expected = torch.multinomial(
                         weights.clamp_min(1e-12), min(limit, 4), replacement=False
                     )
                     expected_rng = torch.get_rng_state().clone()
-                    torch.manual_seed(20261122)
+                    torch.random.default_generator.manual_seed(20261122)
                     actual, xy_indices = ops.sample_cells(weights, limit)
                     self.assertTrue(torch.equal(actual, expected))
                     self.assertTrue(
@@ -141,7 +143,7 @@ class SamplingValidityTest(unittest.TestCase):
             torch.tensor([[0, 0.25, 0.5, 0.75], [0, 0, 0, 0]], dtype=torch.float16),
         )
         for weights in cases:
-            with self.subTest(weights=weights), torch.random.fork_rng():
+            with self.subTest(weights=weights), torch.random.fork_rng(devices=[]):
                 before = weights.clone()
                 indices, xy_indices = ops.sample_cells(weights, 3)
                 self.assertEqual(indices.shape, (2, 3))
@@ -162,14 +164,14 @@ class SamplingValidityTest(unittest.TestCase):
         )
         self.assertEqual(cases[1].min().item(), 2**-24)
         for weights in cases:
-            with self.subTest(weights=weights), torch.random.fork_rng():
+            with self.subTest(weights=weights), torch.random.fork_rng(devices=[]):
                 before = weights.clone()
-                torch.manual_seed(31)
+                torch.random.default_generator.manual_seed(31)
                 expected = torch.multinomial(
                     weights.clamp_min(1e-12), 3, replacement=False
                 )
                 expected_rng = torch.get_rng_state().clone()
-                torch.manual_seed(31)
+                torch.random.default_generator.manual_seed(31)
                 actual, _ = ops.sample_cells(weights, 3)
                 self.assertTrue(torch.equal(actual, expected))
                 self.assertTrue(torch.equal(torch.get_rng_state(), expected_rng))
