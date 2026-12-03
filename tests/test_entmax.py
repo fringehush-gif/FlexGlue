@@ -94,16 +94,6 @@ class EntmaxReadoutTest(unittest.TestCase):
                     for got, reference in zip(actual, expected):
                         self.assertTrue(torch.equal(got, reference))
 
-    def test_ties_and_clamped_edges_preserve_selection(self):
-        for k in (4, 32):
-            logits = torch.zeros(1, 3, 15)
-            grid = ops.cell_centers(3, 5, (5, 3), device=logits.device)
-            for radius in (0, 1, 3):
-                expected = legacy_readout(logits, grid, (3, 5), radius, k)
-                actual = ops.entmax15_window_readout(logits, grid, (3, 5), radius, k)
-                for got, reference in zip(actual, expected):
-                    self.assertTrue(torch.equal(got, reference))
-
     def test_gradients_match_full_volume_reference(self):
         torch.manual_seed(29)
         grid = ops.cell_centers(8, 9, (9, 8), device="cpu").double()
@@ -114,16 +104,18 @@ class EntmaxReadoutTest(unittest.TestCase):
         reference = torch.autograd.grad(sum(x.sum() for x in expected), logits)[0]
         torch.testing.assert_close(got, reference, rtol=1e-10, atol=1e-12)
 
-    def test_float32_edge_and_tie_gradients(self):
+    def test_float32_edge_and_tie_outputs_and_gradients(self):
         grid = ops.cell_centers(3, 5, (5, 3), device="cpu")
         for k in (4, 32):
-            for radius in (0, 2, 4):
+            for radius in (0, 1, 4):
                 with self.subTest(k=k, radius=radius):
                     logits = torch.zeros(1, 3, 15, requires_grad=True)
                     actual = ops.entmax15_window_readout(
                         logits, grid, (3, 5), radius, k
                     )
                     expected = legacy_readout(logits, grid, (3, 5), radius, k)
+                    for got, reference in zip(actual, expected):
+                        self.assertTrue(torch.equal(got, reference))
                     got = torch.autograd.grad(sum(x.sum() for x in actual), logits)[0]
                     reference = torch.autograd.grad(
                         sum(x.sum() for x in expected), logits
