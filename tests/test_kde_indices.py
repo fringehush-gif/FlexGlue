@@ -82,29 +82,6 @@ class KdeIndexTest(unittest.TestCase):
                     lattice_kde(points, torch.ones(1, 4), std)
             self.assertEqual(len(observed), 1)
 
-    def test_rounded_int64_boundary_without_allocating_the_lattice(self):
-        std = 4 / (2**63 - 2**20)
-        size = math.ceil(4 / std) + 2
-        self.assertLessEqual(size, torch.iinfo(torch.int64).max)
-        owner = self
-
-        class Observed(Exception):
-            pass
-
-        class Lattice:
-            def scatter_add_(self, dim, index, source):
-                owner.assertEqual(index.tolist(), [[size - 2, size - 1]])
-                owner.assertEqual(source.tolist(), [[0.0, 1.0]])
-                raise Observed
-
-        def allocate(tensor, *shape):
-            owner.assertEqual(shape, (1, size))
-            return Lattice()
-
-        with patch.object(torch.Tensor, "new_zeros", allocate):
-            with self.assertRaises(Observed):
-                lattice_kde(torch.ones(1, 1, 1), torch.ones(1, 1), std)
-
     def test_values_and_gradients_match_reference_addressing(self):
         original = torch.Tensor.scatter_add_
         for d in (1, 2, 4):

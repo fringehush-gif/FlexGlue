@@ -174,7 +174,9 @@ def lattice_kde(
     b, n, d = points.shape
     pitch = std / 2  # splat to a lattice, blur it, read it back: cost independent of N
     size = math.ceil(2 / pitch) + 2
-    if size**d > torch.iinfo(torch.int64).max:
+    lattice_size = size**d
+    if max(b, 1) * lattice_size > torch.iinfo(torch.int64).max // 4:
+        # Float32 storage bytes, with a bound on the lattice even for an empty batch.
         raise ValueError("std produces an unrepresentable lattice.")
     # Validate kernel arithmetic before allocating the lattice or indexing it.
     s = math.sqrt(std**2 - pitch**2 / 3)
@@ -189,9 +191,6 @@ def lattice_kde(
     # Below this precision bound, the existing upper margin stays representable.
     if (size - 1) * precision.eps >= 1e-4:
         # Float32 can round to the final cell: keep its mass at the upper corner.
-        if size >= 2**63 - 2**39:
-            # A rounded 2**63 cannot be represented by the int64 conversion.
-            base = torch.where(u >= float(2**63), size - 1, base)
         frac = torch.where(base >= size - 1, 1.0, frac)
         base = base.clamp(max=size - 2)
     corners = torch.cartesian_prod(
@@ -208,7 +207,7 @@ def lattice_kde(
     del factors
     idx = (point_idx[..., None] + corner_idx).flatten(1)  # (B, N * 2^d)
     del point_idx, corner_idx
-    lattice = tent.new_zeros(b, size**d)
+    lattice = tent.new_zeros(b, lattice_size)
     lattice.scatter_add_(1, idx, (tent * weights[..., None].float()).flatten(1))
     # splat and read tents add pitch^2 / 6 each
     k = torch.arange(-r, r + 1, device=points.device, dtype=lattice.dtype) * pitch
