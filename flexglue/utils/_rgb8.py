@@ -69,6 +69,7 @@ def prepare_rgb8(
     target_hw: tuple[int, int] = (512, 512),
     device: Union[torch.device, str] = "cuda",
     codebook_device: Optional[torch.Tensor] = None,
+    host_sampling: bool = False,
     resize: Callable,
 ) -> PreparedDescriptorInput:
     if (
@@ -78,6 +79,8 @@ def prepare_rgb8(
         or rgb.shape[2] != 3
     ):
         raise ValueError("expected HWC RGB8 NumPy image")
+    if not isinstance(host_sampling, bool):
+        raise ValueError("host_sampling must be a bool")
     src_h, src_w = (int(v) for v in rgb.shape[:2])
     if not (
         1 <= src_h <= 65535 and 1 <= src_w <= 65535 and src_h * src_w <= 64_000_000
@@ -98,7 +101,19 @@ def prepare_rgb8(
         raise ValueError("RGB8 preparation requires the caller's current CUDA device")
     device = torch.device("cuda", current_index)
     stream = torch.cuda.current_stream(device)
-    host_pixels, source_is_bgr = select_upload_pixels(rgb)
+    host_pixels = rgb
+    # Keep borrowed RGB/BGR layouts; compact other views before copying them.
+    if (
+        host_sampling
+        and not rgb.flags.c_contiguous
+        and rgb.strides != (src_w * 3, 3, -1)
+    ):
+        host_pixels = select_resize_samples(rgb, target_hw)
+    host_pixels, source_is_bgr = select_upload_pixels(host_pixels)
+    if host_sampling:
+        host_pixels = np.ascontiguousarray(
+            select_resize_samples(host_pixels, target_hw)
+        )
     # Blocking Torch copy owns device bytes before the borrowed host view can retire.
     source = torch.from_numpy(host_pixels).to(device=device, non_blocking=False)
     if (
