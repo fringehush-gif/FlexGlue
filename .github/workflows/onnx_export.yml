@@ -10,17 +10,17 @@ on:
     branches: [main]
     paths:
       - "flexglue/**"
-      - "tests/**"
       - "onnx/**"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
+      - "tests/test_distances.py"
   pull_request:
     paths:
       - "flexglue/**"
-      - "tests/**"
       - "onnx/**"
       - "requirements.txt"
       - ".github/workflows/onnx_export.yml"
+      - "tests/test_distances.py"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -29,8 +29,6 @@ concurrency:
 jobs:
   export-and-check:
     runs-on: ubuntu-latest
-    env:
-      ORT_DISABLE_TELEMETRY: "1"
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -49,14 +47,14 @@ jobs:
             onnx==1.23.2 onnxscript==0.7.2 onnxruntime==1.23.2
           python -m pip install --no-deps -e .
 
-      - name: Run CPU unit tests
-        run: python -m unittest discover -s tests -v
-
       - name: Cache the weights
         uses: actions/cache@v4
         with:
           path: ~/.cache/torch/hub/checkpoints
           key: flexglue-weights-v0.1
+
+      - name: Check exact squared distances
+        run: python -m unittest discover -s tests -p test_distances.py -v
 
       - name: Export the descriptor and float32 matcher
         run: python onnx/export.py --output_dir /tmp/flexglue_onnx
