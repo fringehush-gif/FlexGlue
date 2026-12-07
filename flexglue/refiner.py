@@ -9,7 +9,9 @@ Adapted from the official implementation and weights:
     Copyright (c) 2025 Johan Edstedt
 """
 
+import zipfile
 from functools import partial
+from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 import torch
@@ -200,7 +202,15 @@ class RoMav2Refiner(nn.Module):
             }
         )
         own = {}  # only the refiner part of RoMa v2's official checkpoint
-        for k, v in ops.load_state_dict(weights, "").items():
+        mmap_weights = False
+        if weights == RoMav2Refiner.url:
+            cached = str(Path(torch.hub.get_dir()) / "checkpoints" / Path(weights).name)
+            if ops._mapped_local_checkpoint(cached):
+                # Torch Hub unwraps legacy single-member ZIP checkpoints.
+                with zipfile.ZipFile(cached) as archive:
+                    if len(archive.infolist()) > 1:
+                        weights, mmap_weights = cached, True
+        for k, v in ops.load_state_dict(weights, "", allow_mmap=mmap_weights).items():
             if k.startswith("refiner_features."):
                 own["features." + k.removeprefix("refiner_features.")] = v
             elif k.startswith("refiners.") and k.split(".")[1] in self.refiners:

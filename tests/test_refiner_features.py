@@ -1,7 +1,12 @@
 import copy
 import importlib.util
+import shutil
+import tempfile
 import unittest
+import warnings
+import zipfile
 from collections import namedtuple
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -10,6 +15,7 @@ from torch import nn
 
 from flexglue.flexglue import FlexGlue
 from flexglue.refiner import VGG19BN, ConvRefiner, RoMav2Refiner
+from flexglue.utils import ops
 
 
 def tiny():
@@ -80,6 +86,54 @@ class SelectedFeaturesTest(unittest.TestCase):
         for k, v in full.state_dict().items():
             torch.testing.assert_close(v, selected.state_dict()[k], rtol=0, atol=0)
         full.load_state_dict(selected.state_dict(), strict=True)
+
+    def test_refiner_uses_mapping_for_cached_stock_weights(self):
+        stub = tiny()
+        scale = ConvRefiner(*RoMav2Refiner.configs[1])
+        values = {
+            f"refiner_features.{key}": val for key, val in stub.state_dict().items()
+        }
+        values.update(
+            {f"refiners.1.{key}": val for key, val in scale.state_dict().items()}
+        )
+        with tempfile.TemporaryDirectory() as root:
+            donor = Path(root) / "donor.pt"
+            cached = Path(root) / "checkpoints" / Path(RoMav2Refiner.url).name
+            torch.save(values, donor)
+
+            def download(_url, destination, _hash_prefix=None, **_kwargs):
+                shutil.copyfile(donor, destination)
+
+            with patch.object(torch.hub, "get_dir", return_value=root), patch.object(
+                torch.hub, "download_url_to_file", side_effect=download
+            ) as transport, patch("flexglue.refiner.VGG19BN", tiny), patch.object(
+                torch, "load", wraps=torch.load
+            ) as load:
+                cold = RoMav2Refiner((1,))
+                warm = RoMav2Refiner((1,))
+                can_map = ops._mapped_local_checkpoint(str(cached))
+                with zipfile.ZipFile(cached, "w") as archive:
+                    archive.write(donor, "legacy.pt")
+                with warnings.catch_warnings():
+                    warnings.filterwarnings(
+                        "ignore", message="Falling back to the old format"
+                    )
+                    legacy = RoMav2Refiner((1,))
+            self.assertEqual(transport.call_count, 1)
+            cold_load, warm_load, legacy_load = load.call_args_list
+            self.assertTrue(cold_load.kwargs["weights_only"])
+            self.assertTrue(warm_load.kwargs["weights_only"])
+            self.assertTrue(legacy_load.kwargs["weights_only"])
+            self.assertFalse(cold_load.kwargs.get("mmap", False))
+            self.assertEqual(warm_load.kwargs.get("mmap", False), can_map)
+            self.assertFalse(legacy_load.kwargs.get("mmap", False))
+            for key, value in cold.state_dict().items():
+                torch.testing.assert_close(
+                    value, warm.state_dict()[key], rtol=0, atol=0
+                )
+                torch.testing.assert_close(
+                    value, legacy.state_dict()[key], rtol=0, atol=0
+                )
 
     def test_refiner_full_and_selected_scale_contract(self):
         ref = RoMav2Refiner.__new__(RoMav2Refiner)
