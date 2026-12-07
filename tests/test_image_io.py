@@ -116,6 +116,51 @@ class Scheduling(unittest.TestCase):
         with scope["read_images"]([], prefetch=True) as rows:
             self.assertEqual(list(rows), [])
 
+    def test_failed_future_releases_source(self):
+        for failing in ("source", "loader"):
+            with self.subTest(failing=failing):
+
+                class Source:
+                    def __init__(self):
+                        self.rows = iter(range(4))
+
+                    def __iter__(self):
+                        return self
+
+                    def __next__(self):
+                        row = next(self.rows)
+                        if failing == "source" and row == 1:
+                            raise LookupError("source")
+                        return row
+
+                def load(row):
+                    if failing == "loader" and row == 1:
+                        raise LookupError("loader")
+                    return row
+
+                iterator = Source()
+                reference = weakref.ref(iterator)
+                gc_enabled = gc.isenabled()
+                gc.disable()
+                try:
+                    # assertRaises clears the traceback that this test exercises.
+                    try:
+                        with helper.ordered_decode(
+                            iterator, load, enabled=True
+                        ) as rows:
+                            self.assertEqual(next(rows), (0, 0))
+                            next(rows)
+                    except LookupError as error:
+                        self.assertEqual(str(error), failing)
+                    else:
+                        self.fail("the second row must fail")
+                    del iterator
+                    self.assertIsNone(reference())
+                finally:
+                    if gc_enabled:
+                        gc.enable()
+                    gc.collect()
+
     def test_source_errors_follow_successful_prefix(self):
         for failure in (0, 1, 2, 5):
             for enabled in (False, True):
