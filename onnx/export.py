@@ -556,7 +556,7 @@ def read_early_stop_layers(graphs, n_layers=9):
     return sorted(layers)
 
 
-def add_early_stopping(path: Path, check_layers, n_layers: int):
+def _add_early_stopping_model(model, check_layers, n_layers: int):
     """Turn the graph of LayerScoresMatcherONNX into nested If nodes.
 
     After each layer k in check_layers, the pair is rejected without running
@@ -570,7 +570,6 @@ def add_early_stopping(path: Path, check_layers, n_layers: int):
     min_covisibility = 0). When stopping early, matches0 is -1, mscores0 is 0
     and covisibility_score is the score of the last layer run.
     """
-    model = onnx.load(str(path))
     graph = model.graph
     nodes = list(graph.node)
     score_names = [f"covisibility_score_layer{k}" for k in check_layers]
@@ -579,41 +578,42 @@ def add_early_stopping(path: Path, check_layers, n_layers: int):
     stages = stage_node_indices(nodes, [[n] for n in score_names] + [final_names])
     inits = stage_initializers(graph, nodes, stages)
 
-    # Build the nested Ifs from the innermost check to the outermost. The last
-    # stage produces renamed outputs, since the If node around it does.
-    outputs = [f"{n}_full" for n in final_names]
-    stage_nodes = rename_values(
-        [nodes[i] for i in stages[-1]], dict(zip(final_names, outputs))
-    )
-    graph_name = "layers_after_last_check"
-    for c in reversed(range(len(check_layers))):
-        body = helper.make_graph(
-            stage_nodes,
-            graph_name,
-            [],
-            matcher_output_info(outputs),
-            initializer=inits[c + 1],
-        )
-        k = check_layers[c]
-        outputs = (
-            final_names
-            if c == 0
-            else [f"{n}_after_layer{check_layers[c - 1]}" for n in final_names]
-        )
-        stage_nodes = [nodes[i] for i in stages[c]]
-        stage_nodes += early_stop_check(k, n_layers, outputs, body)
-        graph_name = f"layers_after_check{c}"
-
+    # Insert each If with an empty continuation, then populate the actual
+    # else-branch owned by the parent node. This avoids copying completed
+    # nested graphs (and their initializer payload) into outer If nodes.
+    full_outputs = [f"{n}_full" for n in final_names]
+    rename_values([nodes[i] for i in stages[-1]], dict(zip(final_names, full_outputs)))
     del graph.node[:]
-    graph.node.extend(stage_nodes)
+    graph.node.extend(nodes[i] for i in stages[0])
     del graph.initializer[:]
     graph.initializer.extend(inits[0])
+    parent, outputs = graph, final_names
+    for c, k in enumerate(check_layers):
+        last = c == len(check_layers) - 1
+        next_outputs = (
+            full_outputs if last else [f"{n}_after_layer{k}" for n in final_names]
+        )
+        name = "layers_after_last_check" if last else f"layers_after_check{c + 1}"
+        skeleton = helper.make_graph([], name, [], matcher_output_info(next_outputs))
+        parent.node.extend(early_stop_check(k, n_layers, outputs, skeleton))
+        conditional = parent.node[-1]
+        parent = next(a.g for a in conditional.attribute if a.name == "else_branch")
+        parent.node.extend(nodes[i] for i in stages[c + 1])
+        parent.initializer.extend(inits[c + 1])
+        outputs = next_outputs
+
     del graph.output[:]
     graph.output.extend(matcher_output_info(final_names))
     graph.input.append(
         helper.make_tensor_value_info("early_stop_decay", TensorProto.FLOAT, [])
     )
     del graph.value_info[:]
+
+
+def add_early_stopping(path: Path, check_layers, n_layers: int):
+    """Add early stopping to an existing ONNX file."""
+    model = onnx.load(str(path))
+    _add_early_stopping_model(model, check_layers, n_layers)
     onnx.checker.check_model(model)
     onnx.save(model, str(path))
 
@@ -690,7 +690,7 @@ KEYPOINT_DIMS = {
 }
 
 
-def finalize_matcher_graph(path: Path, n_layers: int, stride: int):
+def _finalize_matcher_model(model, n_layers: int, stride: int):
     """Record the matcher contract and remove specialized keypoint shapes.
 
     The exporter may annotate intermediate values (value_info) and outputs with
@@ -699,7 +699,6 @@ def finalize_matcher_graph(path: Path, n_layers: int, stride: int):
     with static reshapes), which then fail for other numbers of keypoints.
     Clear the intermediate annotations and name the dynamic dimensions.
     """
-    model = onnx.load(str(path))
     metadata = {entry.key: entry.value for entry in model.metadata_props}
     metadata.update(
         {"flexglue.n_layers": str(n_layers), "flexglue.stride": str(stride)}
@@ -712,6 +711,20 @@ def finalize_matcher_graph(path: Path, n_layers: int, stride: int):
             dim.Clear()
             dim.dim_param = KEYPOINT_DIMS[value.name]
 
+
+def finalize_matcher_graph(path: Path, n_layers: int, stride: int):
+    """Finalize an existing ONNX matcher file."""
+    model = onnx.load(str(path))
+    _finalize_matcher_model(model, n_layers, stride)
+    onnx.checker.check_model(model)
+    onnx.save(model, str(path))
+
+
+def _postprocess_matcher_graph(path, n_layers, stride, check_layers):
+    model = onnx.load(str(path))
+    _finalize_matcher_model(model, n_layers, stride)
+    if check_layers:
+        _add_early_stopping_model(model, check_layers, n_layers)
     onnx.checker.check_model(model)
     onnx.save(model, str(path))
 
@@ -779,9 +792,9 @@ def export_matcher(
                 torch.ops.flexglue.gelu.default: gelu_onnx,
             },
         )
-    finalize_matcher_graph(path, matcher.conf.n_layers, matcher.stride)
-    if check_layers:
-        add_early_stopping(path, check_layers, matcher.conf.n_layers)
+    _postprocess_matcher_graph(
+        path, matcher.conf.n_layers, matcher.stride, check_layers
+    )
 
 
 def parse_args():
