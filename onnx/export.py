@@ -832,10 +832,16 @@ def parse_args():
         help="Comma-separated layers after which the matcher may stop early on "
         "non-covisible pairs, e.g. 2,4,6,8 (adds the early_stop_decay input).",
     )
-    parser.add_argument(
+    export_subset = parser.add_mutually_exclusive_group()
+    export_subset.add_argument(
         "--matcher_only",
         action="store_true",
         help="Only export the matcher.",
+    )
+    export_subset.add_argument(
+        "--descriptor_only",
+        action="store_true",
+        help="Only export the descriptor.",
     )
     args = parser.parse_args()
     args.early_stop_layers = [int(k) for k in args.early_stop_layers.split(",") if k]
@@ -870,6 +876,8 @@ def main():
             external_data=args.descriptor_external_data,
         )
         print_exported(path, t)
+    if args.descriptor_only:
+        return
     matcher = FlexGlue(weights=args.weights, describe=False, mp=None).eval()
     path, t = args.output_dir / args.matcher_name, time.time()
     export_matcher(
