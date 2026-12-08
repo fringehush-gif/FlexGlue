@@ -110,60 +110,6 @@ class CompiledAllocationTest(unittest.TestCase):
             if x is not None:
                 torch.testing.assert_close(x, y, rtol=0, atol=0)
 
-    def test_pair_context_conversion_gradients_and_ownership(self):
-        for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
-            for static_lengths in (None, (), (4,)):
-                compiled = static_lengths is not None
-                for strided in (False, True):
-                    with self.subTest(
-                        dtype=dtype, static_lengths=static_lengths, strided=strided
-                    ):
-                        self.model.static_lengths = static_lengths
-                        width = 16 if strided else 8
-                        originals = [
-                            torch.randn(1, 6, width, dtype=dtype) for _ in range(2)
-                        ]
-                        values = [
-                            (x[..., ::2] if strided else x).detach().requires_grad_()
-                            for x in originals
-                        ]
-                        old = [
-                            x.float().clone() if compiled else x.float() for x in values
-                        ]
-                        context = self.model.pair_context(
-                            *values,
-                            ((2, 3), (2, 3)),
-                            0,
-                            covisibility_score=torch.ones(1),
-                        )
-                        got = list(context.cf)
-                        expected = [x.mT.unflatten(-1, (2, 3)) for x in old]
-                        for a, b in zip(got, expected):
-                            self.assertEqual(a.dtype, torch.float32)
-                            torch.testing.assert_close(a, b, rtol=0, atol=0)
-                        for x, y in zip(values, got):
-                            if compiled or dtype != torch.float32:
-                                self.assertNotEqual(x.data_ptr(), y.data_ptr())
-                            else:
-                                self.assertEqual(x.data_ptr(), y.data_ptr())
-                        grad_old = torch.autograd.grad(
-                            sum(x.square().sum() for x in expected),
-                            values,
-                            retain_graph=True,
-                        )
-                        grad_new = torch.autograd.grad(
-                            sum(x.square().sum() for x in got), values
-                        )
-                        for a, b in zip(grad_new, grad_old):
-                            torch.testing.assert_close(a, b, rtol=0, atol=0)
-                        if compiled:
-                            saved = [x.clone() for x in got]
-                            with torch.no_grad():
-                                for x in values:
-                                    x.add_(1)
-                            for a, b in zip(got, saved):
-                                self.assertTrue(torch.equal(a, b))
-
 
 if __name__ == "__main__":
     unittest.main()

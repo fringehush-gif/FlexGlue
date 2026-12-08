@@ -316,10 +316,9 @@ class FlexGlue(nn.Module):
         covisibility_score: Optional[torch.Tensor] = None,
     ) -> PairContext:
         """PairContext from the tokens after layer, float32 cross features."""
-        # Compiled graph outputs need owned storage, even when already FP32.
-        own_tokens = self.static_lengths is not None
-        x0 = x0.to(dtype=torch.float32, copy=own_tokens)
-        x1 = x1.to(dtype=torch.float32, copy=own_tokens)
+        x0, x1 = x0.float(), x1.float()
+        if self.static_lengths is not None:  # own the tokens, not the graph's buffers
+            x0, x1 = x0.clone(), x1.clone()
         if covisibility_score is None:
             covisibility_score = self.covisibility_score(x0, x1, layer)
         cf = (x0.mT.unflatten(-1, hw[0]), x1.mT.unflatten(-1, hw[1]))
