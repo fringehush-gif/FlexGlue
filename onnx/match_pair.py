@@ -269,13 +269,22 @@ def main():
         action="store_true",
         help="Use the float32 matcher on CUDA (always used on CPU).",
     )
+    parser.add_argument(
+        "--low_vram",
+        action="store_true",
+        help="Use a smaller CUDA memory arena at the cost of possible extra latency.",
+    )
     parser.add_argument("--output", type=Path, help="Path of the visualization.")
     args = parser.parse_args()
 
     ort.set_default_logger_severity(3)  # errors only
     providers = ["CPUExecutionProvider"]
     use_cuda = not args.cpu and "CUDAExecutionProvider" in ort.get_available_providers()
-    if use_cuda:
+    if use_cuda and args.low_vram:
+        providers.insert(
+            0, ("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested"})
+        )
+    elif use_cuda:
         providers.insert(0, "CUDAExecutionProvider")
     matcher_name = (
         "flexglue_matcher"
