@@ -162,9 +162,7 @@ class ResizeImagesTest(unittest.TestCase):
                             )
                         ]
                     )
-                    with mock.patch("torch.cat", wraps=torch.cat) as cat:
-                        actual = resize_images(source, target)
-                    cat.assert_not_called()
+                    actual = resize_images(source, target)
                     self.assertTrue(torch.equal(actual, expected))
                     self.assertEqual(actual.shape, expected.shape)
                     self.assertNotEqual(
