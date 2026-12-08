@@ -44,6 +44,62 @@ class ExportIsolationTest(unittest.TestCase):
                 check.time_session(session, {}, runs=runs, warmup=warmup)
         session.run.assert_not_called()
 
+    def test_blocked_exact_neighbors_export(self):
+        if importlib.util.find_spec("onnxruntime") is None:
+            self.skipTest("optional dependency onnxruntime is unavailable")
+        import onnxruntime as ort
+
+        export = self.export
+        nearest = torch.ops.flexglue.exact_nn_indices.default
+
+        class Neighbors(nn.Module):
+            def forward(self, x, y):
+                return export.exact_nn_indices(x, y)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nearest.onnx"
+            x, y = torch.zeros(1, 3, 4), torch.zeros(1, 5, 4)
+            torch.onnx.export(
+                Neighbors(),
+                (x, y),
+                str(path),
+                input_names=["x", "y"],
+                dynamic_shapes={
+                    "x": {1: torch.export.Dim("rows", min=1)},
+                    "y": {1: torch.export.Dim("columns", min=1)},
+                },
+                dynamo=True,
+                opset_version=18,
+                custom_translation_table={nearest: export.exact_nn_indices_onnx},
+            )
+            export.finalize_matcher_graph(path, 1, 8)
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 1
+            session = ort.InferenceSession(
+                str(path), options, providers=["CPUExecutionProvider"]
+            )
+            for m, n in ((1, 1), (8192, 2048), (8192, 2051)):
+                with self.subTest(m=m, n=n):
+                    x = torch.zeros(1, m, 4)
+                    y = torch.full((1, n, 4), float("nan"))
+                    if n > 1:
+                        # The exact tie spans tiles when blocking is active.
+                        x[:, -1] = torch.inf
+                        y[:, 0] = 0
+                        y[:, -1] = 0
+                        # Sequential half-ULP additions at 1.0 preserve a tie.
+                        # Adding the two small squares first changes the winner.
+                        x[:, 1, 0] = 4
+                        y[:, 1] = torch.tensor([5, 0, 2**-12, 2**-12])
+                        y[:, -2] = torch.tensor([5, 0, 0, 0])
+                        # A strictly closer candidate must replace the first tile.
+                        x[:, 2, 0] = 8
+                        y[:, -3] = x[:, 2]
+                    actual = session.run(None, {"x": x.numpy(), "y": y.numpy()})
+                    expected = export.exact_nn_indices(x, y)
+                    for result, reference in zip(actual, expected, strict=True):
+                        torch.testing.assert_close(torch.from_numpy(result), reference)
+
     def test_descriptor_frames_in_runtime(self):
         if importlib.util.find_spec("onnxruntime") is None:
             self.skipTest("optional dependency onnxruntime is unavailable")
