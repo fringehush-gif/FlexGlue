@@ -310,6 +310,7 @@ Batching has a few requirements:
 - ```rgb8_backend```: RGB8 preparation: ```"torch"``` (eager, default), ```"torch-compile"``` or ```"triton"```. ```None``` retains original Tensor preprocessing. An explicit backend overrides the legacy ```rgb8_triton``` flag.
 - ```gemm_nn```: Sparse mode: mutual nearest neighbors in one matrix multiplication, faster for many keypoints. Default: True. The GEMM and exact paths select by summed squared endpoint errors; the fallback selects by mean endpoint distance. Both threshold the mean endpoint distance.
 - ```exact_nn```: With ```gemm_nn```, compute the squared distances from coordinate differences instead of one matrix multiplication: slower but exact, also where float32 matrix multiplications run in TF32. Default: False.
+- `blocked_nn`: In PyTorch with `sparse=True` and `gemm_nn=True`, reduce large distance matrices in blocks to use less GPU memory. GEMM can round near ties differently across block sizes. Use `exact_nn=True` for exact distance arithmetic. Default: False.
 - ```query_chunk_size```: Points per correspondence-head call, bounds memory without changing results. None processes all points at once. Default: 4096.
 - ```weights```: Path or URL of the weights. Default: the release weights.
 - ```mmap_weights```: Opt in to mapped loading of a compatible local checkpoint. Keep that file immutable while CPU model weights use it; other configurations use ordinary loading. Checkpoint read errors still propagate. Default: False.
