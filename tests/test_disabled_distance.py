@@ -51,6 +51,17 @@ class DisabledDistanceTest(unittest.TestCase):
                         else:
                             self.assertEqual(expected[name], actual[name])
 
+    def test_dense_tensor_covisibility_retains_metric(self):
+        with torch.inference_mode():
+            baseline = self.model.match_dense(*self.data, min_covisibility=0)
+            self.assertNotIn("is_covisible", baseline)
+            for value in (0.0, -1.0):
+                with self.subTest(value=value):
+                    limit = torch.tensor(value)
+                    actual = self.model.match_dense(*self.data, min_covisibility=limit)
+                    expected = baseline["covisibility_score"] >= limit
+                    self.assertTrue(torch.equal(actual["is_covisible"], expected))
+
     def test_positive_threshold_still_requires_symmetric_readout(self):
         with self.assertRaisesRegex(ValueError, "symmetric"):
             self.model.match_dense(*self.data, symmetric=False, max_distance_px=3.0)
