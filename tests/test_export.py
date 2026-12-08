@@ -70,6 +70,7 @@ class ExportIsolationTest(unittest.TestCase):
                 },
                 dynamo=True,
                 opset_version=18,
+                verbose=False,
                 custom_translation_table={nearest: export.exact_nn_indices_onnx},
             )
             export.finalize_matcher_graph(path, 1, 8)
