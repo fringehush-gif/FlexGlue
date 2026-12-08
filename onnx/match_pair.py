@@ -287,9 +287,7 @@ def main():
     descriptor = ort.InferenceSession(
         str(get_model("flexglue_descriptor.onnx", args.model_dir)), providers=providers
     )
-    matcher = ort.InferenceSession(
-        str(get_model(matcher_name, args.model_dir)), providers=providers
-    )
+    matcher_path = get_model(matcher_name, args.model_dir)
 
     images, keypoints, features = [], [], []
     for path in (args.image0, args.image1):
@@ -304,6 +302,11 @@ def main():
         images.append(image)
         keypoints.append(kpts)
         features.append(feats)
+
+    # The descriptor outputs are CPU arrays. Release its session before allocating
+    # a separate matcher arena.
+    del descriptor
+    matcher = ort.InferenceSession(str(matcher_path), providers=providers)
 
     sizes = [(im.shape[1], im.shape[0]) for im in images]
     t = time.time()
