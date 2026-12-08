@@ -738,8 +738,12 @@ def export_matcher(
     fused: bool = True,
     debug_outputs: bool = False,
     early_stop_layers=None,
+    *,
+    copy_matcher: bool = True,
 ):
-    """Export a copy of the matcher (the export modifies it in place).
+    """Export the matcher.
+
+    Set copy_matcher=False to allow changes to the supplied matcher in place.
 
     Compiled native dispatch is unsupported; export before calling compile().
     """
@@ -761,7 +765,8 @@ def export_matcher(
         )
     for block in matcher.transformers[: matcher.conf.n_layers]:
         _reject_compiled(block.forward, "matcher transformer")
-    matcher = copy.deepcopy(matcher)
+    if copy_matcher:
+        matcher = copy.deepcopy(matcher)
     output_names = MATCHER_OUTPUTS + (DEBUG_OUTPUTS if debug_outputs else [])
     if check_layers:
         model = LayerScoresMatcherONNX(matcher, check_layers, fp16=fp16).eval()
@@ -864,6 +869,7 @@ def main():
         fp16=args.fp16,
         fused=not args.no_fused_attention,
         early_stop_layers=args.early_stop_layers,
+        copy_matcher=not args.matcher_only,
     )
     print_exported(path, t)
 
