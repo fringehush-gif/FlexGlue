@@ -327,8 +327,6 @@ def lattice_kde(
     tent = torch.where(corners.bool(), frac[:, :, None], 1 - frac[:, :, None]).prod(-1)
     lattice = u.new_zeros(b, size**d)
     lattice.scatter_add_(1, idx, (tent * weights[..., None].float()).flatten(1))
-    # Coordinate construction buffers are no longer needed during the blur.
-    del u, base, frac, point_idx, corner_idx, corners, strides
     # splat and read tents add pitch^2 / 6 each
     k = torch.arange(-r, r + 1, device=points.device, dtype=lattice.dtype) * pitch
     kernel = (std / s * torch.exp(-(k**2) / (2 * s**2))).view(1, 1, -1)
