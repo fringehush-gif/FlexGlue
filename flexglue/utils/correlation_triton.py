@@ -24,6 +24,8 @@ def eligible(a, b, warp, radius):
         or torch.get_default_dtype() != torch.float32
     ):
         return False
+    if any(x.is_neg() for x in (a, b, warp)):
+        return False
     if any(
         torch.autograd.forward_ad.unpack_dual(x).tangent is not None
         for x in (a, b, warp)
@@ -90,7 +92,6 @@ def fused(
     BC: tl.constexpr,
     BP: tl.constexpr,
     SCALE: tl.constexpr,
-    TORCH_ORDER: tl.constexpr,
 ):
     p = tl.program_id(0) * BP + tl.arange(0, BP)
     c = tl.arange(0, BC)
@@ -138,8 +139,9 @@ def fused(
                 m[:, None] & (c[None, :] < C),
                 0,
             )
-            wx = tl.where(ox == 0, 1.0 - dx, dx)
-            wy = tl.where(oy == 0, 1.0 - dy, dy)
+            # Form integer neighbors before FP32 conversion, as native CUDA does.
+            wx = tl.where(ox == 0, (x0 + 1).to(tl.float32) - ix, dx)
+            wy = tl.where(oy == 0, (y0 + 1).to(tl.float32) - iy, dy)
             sample += v * (wx * wy)[:, None]
     av = tl.load(
         A + batch[:, None] * a0 + c[None, :] * a1 + y[:, None] * a2 + x[:, None] * a3,
@@ -147,19 +149,16 @@ def fused(
         0,
     )
     product = (av / SCALE) * sample
-    if TORCH_ORDER:
-        q = tl.arange(0, 4)
-        accum = tl.full((BP, 4), 0.0, tl.float32)
-        for j in range(tl.cdiv(C, 4)):
-            idx = tl.broadcast_to((4 * j + q)[None, :], (BP, 4))
-            accum += tl.gather(product, idx, axis=1)
-        z0 = tl.sum(tl.where(q[None, :] == 0, accum, 0.0), axis=1)
-        z1 = tl.sum(tl.where(q[None, :] == 1, accum, 0.0), axis=1)
-        z2 = tl.sum(tl.where(q[None, :] == 2, accum, 0.0), axis=1)
-        z3 = tl.sum(tl.where(q[None, :] == 3, accum, 0.0), axis=1)
-        value = ((z0 + z1) + z2) + z3
-    else:
-        value = tl.sum(product, axis=1)
+    q = tl.arange(0, 4)
+    accum = tl.full((BP, 4), 0.0, tl.float32)
+    for j in range(tl.cdiv(C, 4)):
+        idx = tl.broadcast_to((4 * j + q)[None, :], (BP, 4))
+        accum += tl.gather(product, idx, axis=1)
+    z0 = tl.sum(tl.where(q[None, :] == 0, accum, 0.0), axis=1)
+    z1 = tl.sum(tl.where(q[None, :] == 1, accum, 0.0), axis=1)
+    z2 = tl.sum(tl.where(q[None, :] == 2, accum, 0.0), axis=1)
+    z3 = tl.sum(tl.where(q[None, :] == 3, accum, 0.0), axis=1)
+    value = ((z0 + z1) + z2) + z3
     tl.store(OUT + ((batch * H + y) * W + x) * K + k, value, valid)
 
 
@@ -189,7 +188,6 @@ def _correlation(a, b, warp, radius):
         triton.next_power_of_2(c),
         16,
         math.sqrt(c),
-        True,
         enable_fp_fusion=True,
     )
     return out
