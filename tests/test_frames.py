@@ -30,8 +30,8 @@ class DescriptorFrameTest(unittest.TestCase):
                     if dtype.is_floating_point:
                         points.requires_grad_()
                     expected = points * (size / data["image_size"])[:, None, :]
-                    for supplied in (None, size):
-                        actual = self.model.to_resized(points, data, supplied)
+                    for packet in (data, {**data, "resized_size": size}):
+                        actual = self.model.to_resized(points, packet)
                         self.assertEqual(
                             actual.dtype, torch.promote_types(dtype, torch.float32)
                         )
@@ -62,8 +62,8 @@ class DescriptorFrameTest(unittest.TestCase):
                 "features": torch.zeros(1, 4, 2, 4, dtype=dtype),
                 "image_size": size.to(size_dtype),
             }
-            for descriptor_size in (None, self.model.descriptor_size(data)):
-                actual = self.model.to_resized(points, data, descriptor_size)
+            for packet in (data, self.model._with_resized_size(data)):
+                actual = self.model.to_resized(points, packet)
                 self.assertEqual(actual.dtype, points.dtype)
                 torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 

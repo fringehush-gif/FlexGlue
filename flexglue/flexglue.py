@@ -459,12 +459,9 @@ class FlexGlue(nn.Module):
         error = (back_ii - ops.denormalize_keypoints(points_ni, size_i)).norm(dim=-1)
         return error, back_confidence
 
-    def to_resized(
-        self, points: torch.Tensor, data_i: dict, size: Optional[torch.Tensor] = None
-    ) -> torch.Tensor:
+    def to_resized(self, points: torch.Tensor, data_i: dict) -> torch.Tensor:
         """Points (B, ..., 2) from pixels of image i to descriptor input pixels."""
-        if size is None:
-            size = data_i.get("resized_size")
+        size = data_i.get("resized_size")
         if size is None:
             size = self.descriptor_size(data_i)
         dtype = torch.promote_types(
