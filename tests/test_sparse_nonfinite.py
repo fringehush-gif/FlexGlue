@@ -11,6 +11,7 @@ from unittest.mock import patch
 import torch
 
 from flexglue import FlexGlue
+from flexglue.utils import ops
 
 
 class RejectedSparseGeometryTest(unittest.TestCase):
@@ -38,7 +39,9 @@ class RejectedSparseGeometryTest(unittest.TestCase):
             "keypoints": torch.tensor([[[3.0, 3.0], [8.0, 8.0], [12.0, 12.0]]]),
         }
 
-    def run_case(self, gemm, exact, direction, component, value, all_rows=False):
+    def run_case(
+        self, gemm, exact, direction, component, value, all_rows=False, blocked=False
+    ):
         count = 0
 
         def predicted(layer, points, *features):
@@ -56,6 +59,7 @@ class RejectedSparseGeometryTest(unittest.TestCase):
                 sparse=True,
                 gemm_nn=gemm,
                 exact_nn=exact,
+                blocked_nn=blocked,
                 max_distance_px=1.0,
             )
         self.assertEqual(count, 2)
@@ -101,6 +105,23 @@ class RejectedSparseGeometryTest(unittest.TestCase):
             for direction in (0, 1):
                 with self.subTest(gemm=gemm, exact=exact, direction=direction):
                     self.run_case(gemm, exact, direction, 0, 2.0)
+
+    def test_blocked_neighbors_retain_the_finite_match(self):
+        with patch.object(ops, "NN_BLOCK_ENTRIES", 3), patch.object(
+            ops, "blocked_mutual_nn", wraps=ops.blocked_mutual_nn
+        ) as blocked:
+            for exact in (False, True):
+                with self.subTest(exact=exact):
+                    self.run_case(True, exact, 0, 0, float("nan"), blocked=True)
+        self.assertEqual(blocked.call_count, 2)
+
+    def test_blocked_neighbors_keep_the_first_cross_block_tie(self):
+        x = torch.tensor([[[0.0], [0.0], [4.0]], [[4.0], [0.0], [0.0]]])
+        y = torch.tensor([[[0.0], [2.0], [4.0]]]).expand_as(x)
+        with patch.object(ops, "NN_BLOCK_ENTRIES", 6):
+            rows, columns = ops.blocked_mutual_nn(x, y, ops.sq_dist)
+        torch.testing.assert_close(rows, torch.tensor([[0, -1, 2], [2, 0, -1]]))
+        torch.testing.assert_close(columns, torch.tensor([[0, -1, 2], [1, -1, 0]]))
 
 
 if __name__ == "__main__":

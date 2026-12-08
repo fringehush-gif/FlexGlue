@@ -7,6 +7,8 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+NN_BLOCK_ENTRIES = 4096 * 4096
+
 
 def _mapped_local_checkpoint(weights: str) -> bool:
     """Use mapping only for modern local files under the original CPU/FP32 setup."""
@@ -268,6 +270,23 @@ def mutual_indices(m0: torch.Tensor, m1: torch.Tensor) -> tuple:
     mutual0 = torch.arange(m0.shape[1], device=m0.device) == m1.gather(1, m0)
     mutual1 = torch.arange(m1.shape[1], device=m1.device) == m0.gather(1, m1)
     return torch.where(mutual0, m0, -1), torch.where(mutual1, m1, -1)
+
+
+def blocked_mutual_nn(x: torch.Tensor, y: torch.Tensor, distance) -> tuple:
+    """Reduce sparse distances in row blocks, preserving first-index ties."""
+    block_size = max(1, min(2048, NN_BLOCK_ENTRIES // (x.shape[0] * y.shape[1])))
+    rows = []
+    minimum = x.new_full(y.shape[:2], torch.inf)
+    columns = torch.zeros(y.shape[:2], device=y.device, dtype=torch.long)
+    for start in range(0, x.shape[1], block_size):
+        tile = distance(x[:, start : start + block_size], y).detach()
+        tile.nan_to_num_(nan=torch.inf, posinf=torch.inf, neginf=torch.inf)
+        rows.append(tile.argmin(dim=2))
+        value, index = tile.min(dim=1)
+        columns = torch.where(value < minimum, index + start, columns)
+        minimum = torch.minimum(minimum, value)
+        del tile
+    return mutual_indices(torch.cat(rows, dim=1), columns)
 
 
 def inside_border(
