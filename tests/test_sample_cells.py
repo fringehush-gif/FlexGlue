@@ -137,7 +137,7 @@ class SamplingValidityTest(unittest.TestCase):
             self.assertIsNotNone(leaf.grad)
             self.assertTrue(torch.equal(leaf.grad, torch.zeros_like(leaf)))
 
-    def test_half_empty_rows_return_unique_indices(self):
+    def test_half_empty_rows_keep_seeded_uniform_sampling(self):
         cases = (
             torch.zeros(2, 4, dtype=torch.float16),
             torch.tensor([[0, 0.25, 0.5, 0.75], [0, 0, 0, 0]], dtype=torch.float16),
@@ -145,12 +145,18 @@ class SamplingValidityTest(unittest.TestCase):
         for weights in cases:
             with self.subTest(weights=weights), torch.random.fork_rng(devices=[]):
                 before = weights.clone()
+                uniform = weights.clone()
+                uniform[~weights.any(dim=-1)] = 1
+                torch.random.default_generator.manual_seed(31)
+                expected = torch.multinomial(uniform, 3, replacement=False)
+                expected_rng = torch.get_rng_state().clone()
+                torch.random.default_generator.manual_seed(31)
                 indices, xy_indices = ops.sample_cells(weights, 3)
-                self.assertEqual(indices.shape, (2, 3))
-                self.assertEqual(xy_indices.shape, (2, 3, 2))
-                for row in indices:
-                    self.assertEqual(row.unique().numel(), 3)
-                    self.assertTrue(((row >= 0) & (row < 4)).all())
+                self.assertTrue(torch.equal(indices, expected))
+                self.assertTrue(
+                    torch.equal(xy_indices, expected[..., None].expand(-1, -1, 2))
+                )
+                self.assertTrue(torch.equal(torch.get_rng_state(), expected_rng))
                 self.assertTrue(torch.equal(weights, before))
 
     def test_valid_half_rows_keep_seeded_values_rng_and_subnormals(self):
