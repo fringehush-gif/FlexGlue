@@ -705,7 +705,9 @@ class FlexGlue(nn.Module):
             pred[f"dense_confidence{i}"] = torch.where(valid, dense_confidence, 0)
         return pred
 
-    def sparse_matches(self, pred: dict, data0: dict, data1: dict, conf) -> dict:
+    def sparse_matches(
+        self, pred: dict, data0: dict, data1: dict, conf, *, exact_nearest=None
+    ) -> dict:
         """Mutual nearest neighbours of keypoints and predicted points."""
         kpts0, kpts1 = data0["keypoints"], data1["keypoints"]
         if kpts0.shape[1] == 0 or kpts1.shape[1] == 0:
@@ -720,21 +722,27 @@ class FlexGlue(nn.Module):
         kpts1 = self.to_resized(data1["keypoints"], data1, size1)
         p2d0_i1 = self.to_resized(pred["p2d0_i1"], data1, size1)
         p2d1_i0 = self.to_resized(pred["p2d1_i0"], data0, size0)
+
+        def mutual(dist, *, return_distances=False):
+            # Rejected nonfinite predictions must not steal finite mutual neighbors.
+            # Selection is discrete; no distance gradients escape.
+            dist = dist.detach()
+            dist.nan_to_num_(nan=torch.inf, posinf=torch.inf, neginf=torch.inf)
+            return ops.mutual_nn(dist, return_distances=return_distances)
+
         if conf.gemm_nn:  # centered on each image for float32 precision
             c0, c1 = (self.descriptor_size(d)[:, None] / 2 for d in (data0, data1))
             x = torch.cat([p2d0_i1 - c1, kpts0 - c0], -1)
             y = torch.cat([kpts1 - c1, p2d1_i0 - c0], -1)
-            sq_dist = ops.sq_dist if conf.exact_nn else ops.sq_dist_gemm
-            dist = sq_dist(x, y)
+            if conf.exact_nn and exact_nearest is not None:
+                m0, m1 = ops.mutual_indices(*exact_nearest(x, y))
+            else:
+                sq_dist = ops.sq_dist if conf.exact_nn else ops.sq_dist_gemm
+                m0, m1 = mutual(sq_dist(x, y))
         else:
             dist = 0.5 * (torch.cdist(p2d0_i1, kpts1) + torch.cdist(kpts0, p2d1_i0))
-        # Rejected nonfinite predictions must not steal finite mutual neighbors.
-        # Selection and threshold checks are discrete; no distance gradients escape.
-        dist = dist.detach()
-        dist.nan_to_num_(nan=torch.inf, posinf=torch.inf, neginf=torch.inf)
-        nearest = ops.mutual_nn(dist, return_distances=not conf.gemm_nn)
-        m0, m1 = nearest[:2]
-        del dist  # Neither branch needs the full distance matrix again.
+            m0, m1, dist0, dist1 = mutual(dist, return_distances=True)
+            del dist
 
         if conf.gemm_nn:
             # exact mean distance of the selected pairs only
@@ -749,8 +757,6 @@ class FlexGlue(nn.Module):
                 (take(p2d0_i1, m1) - kpts1).norm(dim=-1)
                 + (take(kpts0, m1) - p2d1_i0).norm(dim=-1)
             )
-        else:
-            dist0, dist1 = nearest[2:]
         # geometric mean of both confidences, as the cycle score
         scores0 = (
             pred["confidence0"] * pred["confidence1"].gather(1, m0.clamp(0))

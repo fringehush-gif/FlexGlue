@@ -260,9 +260,14 @@ def mutual_nn(dist: torch.Tensor, *, return_distances: bool = False):
             dist.gather(2, m0[..., None]).squeeze(2),
             dist.gather(1, m1[:, None]).squeeze(1),
         )
+    return *mutual_indices(m0, m1), *minima
+
+
+def mutual_indices(m0: torch.Tensor, m1: torch.Tensor) -> tuple:
+    """Keep nearest-neighbor indices only where the reverse index agrees."""
     mutual0 = torch.arange(m0.shape[1], device=m0.device) == m1.gather(1, m0)
     mutual1 = torch.arange(m1.shape[1], device=m1.device) == m0.gather(1, m1)
-    return torch.where(mutual0, m0, -1), torch.where(mutual1, m1, -1), *minima
+    return torch.where(mutual0, m0, -1), torch.where(mutual1, m1, -1)
 
 
 def inside_border(
