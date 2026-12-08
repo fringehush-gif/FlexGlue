@@ -147,7 +147,7 @@ class FlexGlue(nn.Module):
         cycle: bool = True,
     ) -> dict:
         """Predicted point, confidence and validity of the keypoints, per direction."""
-        data = (data0, data1)
+        data = [data0, data1]
         pred = {
             "covisibility_score": context.covisibility_score,
             "stop_layer": context.layer,
@@ -165,6 +165,7 @@ class FlexGlue(nn.Module):
             pred[f"p2d{i}_n{j}"] = p2di_nj
             pred[f"p2d{i}_i{j}"] = ops.denormalize_keypoints(p2di_nj, size_j)
             if cycle and ops.is_set(conf.max_distance_px):
+                data[i] = self._with_resized_size(data[i])
                 error, back_confidence = self.cycle_error(
                     context,
                     i,
@@ -177,7 +178,7 @@ class FlexGlue(nn.Module):
                 # geometric mean of the forward and backward confidence
                 confidence = (confidence * back_confidence).sqrt()
             pred[f"confidence{i}"] = confidence
-        return self.gate_points(pred, context, data0, data1, conf)
+        return self.gate_points(pred, context, *data, conf)
 
     def match_pair(
         self,
@@ -236,18 +237,32 @@ class FlexGlue(nn.Module):
                     {"image": data_i["image"]}, resize=conf.describe_resize
                 )
                 data_i = {**described, **data_i}
-            resized = self.resized_size(data_i["features"], data_i["image_size"])
-            out.append({**data_i, "resized_size": resized})
+            out.append({**data_i, "resized_size": self.descriptor_size(data_i)})
         return tuple(out)
 
     def resized_size(
         self, features: torch.Tensor, image_size: torch.Tensor
     ) -> torch.Tensor:
-        """(B, 2) w, h of the descriptor input, the frame of distances and borders."""
-        h, w = (self.stride * s for s in features.shape[-2:])
-        # filled on the device: new_tensor would block on a host-to-device copy
-        b = image_size.shape[:1]
-        return torch.stack([image_size.new_full(b, s) for s in (w, h)], -1)
+        """Descriptor input size (B, 2), in (width, height) pixels."""
+        h, w = features.shape[-2:]
+        return torch.stack(
+            [
+                image_size.new_full(
+                    image_size.shape[:1], self.stride * s, dtype=torch.float32
+                )
+                for s in (w, h)
+            ],
+            -1,
+        )
+
+    def descriptor_size(self, data_i: dict) -> torch.Tensor:
+        """Derive the descriptor frame from the feature grid."""
+        return self.resized_size(data_i["features"], data_i["image_size"])
+
+    def _with_resized_size(self, data_i: dict) -> dict:
+        if "resized_size" in data_i:
+            return data_i
+        return {**data_i, "resized_size": self.descriptor_size(data_i)}
 
     def prepare_dense(
         self, context: PairContext, data0: dict, data1: dict, dirs: List[tuple], conf
@@ -446,24 +461,33 @@ class FlexGlue(nn.Module):
 
     def to_resized(self, points: torch.Tensor, data_i: dict) -> torch.Tensor:
         """Points (B, ..., 2) from pixels of image i to descriptor input pixels."""
-        scale = data_i["resized_size"] / data_i["image_size"]
+        size = data_i.get("resized_size")
+        if size is None:
+            size = self.descriptor_size(data_i)
+        dtype = torch.promote_types(
+            torch.promote_types(points.dtype, size.dtype), torch.float32
+        )
+        scale = size.to(device=points.device, dtype=dtype) / data_i["image_size"]
         return points * scale.view(scale.shape[0], *[1] * (points.dim() - 2), 2)
 
     def gate_points(
         self, pred: dict, context: PairContext, data0: dict, data1: dict, conf
     ) -> dict:
         """Pair, cycle and border checks on keypoints (valid{i}), in resized pixels."""
-        data = (data0, data1)
+        data = None
         is_covisible = context.covisibility_score >= conf.min_covisibility
         if ops.is_set(conf.min_covisibility):
             pred["is_covisible"] = is_covisible
         for i, j in ((0, 1), (1, 0)):
             if f"confidence{i}" not in pred:
                 continue
-            size_i, size_j = data[i]["resized_size"], data[j]["resized_size"]
+            if data is None:
+                data = (self._with_resized_size(data0), self._with_resized_size(data1))
+            data_i, data_j = data[i], data[j]
+            size_i, size_j = data_i["resized_size"], data_j["resized_size"]
             border = size_i.new_full(size_i.shape[:1], conf.remove_border_px)
-            kpts_ri = self.to_resized(data[i]["keypoints"], data[i])
-            p2di_rj = self.to_resized(pred[f"p2d{i}_i{j}"], data[j])
+            kpts_ri = self.to_resized(data_i["keypoints"], data_i)
+            p2di_rj = self.to_resized(pred[f"p2d{i}_i{j}"], data_j)
             valid = is_covisible[:, None]
             valid = valid & ops.inside_border(kpts_ri, size_i, border)
             valid &= ops.inside_border(p2di_rj, size_j, border)
@@ -476,20 +500,23 @@ class FlexGlue(nn.Module):
         self, pred: dict, context: PairContext, data0: dict, data1: dict, conf
     ) -> dict:
         """Pair, filter, cycle and border gates on grid confidence."""
-        data = (data0, data1)
+        data = None
         is_covisible = context.covisibility_score >= conf.min_covisibility
         if conf.min_covisibility > 0:
             pred["is_covisible"] = is_covisible
         for i, j in ((0, 1), (1, 0)):
             if f"dense_confidence{i}" not in pred:
                 continue
-            size_i, size_j = data[i]["resized_size"], data[j]["resized_size"]
+            if data is None:
+                data = (self._with_resized_size(data0), self._with_resized_size(data1))
+            data_i, data_j = data[i], data[j]
+            size_i, size_j = data_i["resized_size"], data_j["resized_size"]
             border = size_i.new_full(size_i.shape[:1], conf.remove_border_px)
             dense_p2di_nj = pred[f"dense_p2d{i}_n{j}"]
             dense_confidence = pred[f"dense_confidence{i}"]
             dense_p2di_ni = ops.grid_sources(dense_p2di_nj)
             dense_p2di_ri = ops.denormalize_keypoints(dense_p2di_ni, size_i)
-            dense_p2di_rj = self.to_resized(pred[f"dense_p2d{i}_i{j}"], data[j])
+            dense_p2di_rj = self.to_resized(pred[f"dense_p2d{i}_i{j}"], data_j)
             valid = is_covisible[:, None, None]
             valid = valid & (dense_confidence >= conf.filter_threshold)
             valid &= ops.inside_border(dense_p2di_ri, size_i, border)
@@ -514,6 +541,7 @@ class FlexGlue(nn.Module):
 
     def sparse_matches(self, pred: dict, data0: dict, data1: dict, conf) -> dict:
         """Mutual nearest neighbours of keypoints and predicted points."""
+        data0, data1 = self._with_resized_size(data0), self._with_resized_size(data1)
         size0, size1 = data0["resized_size"], data1["resized_size"]
         kpts0 = self.to_resized(data0["keypoints"], data0)
         kpts1 = self.to_resized(data1["keypoints"], data1)
