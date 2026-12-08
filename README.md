@@ -280,6 +280,11 @@ Batching has a few requirements:
 - All images need the same number of keypoints, for example a detector with `max_num_keypoints` and `detection_threshold=0.0`.
 - Early stopping only stops once all pairs of the batch are rejected.
 
+On CUDA, FP16 transformer inference can change dense correspondences and
+accept/reject decisions as batch size changes. When you need the single-pair
+result, call `match_dense` for one pair at a time and reuse descriptors for images
+that occur in multiple pairs.
+
 ## Advanced configuration
 
 <details>
