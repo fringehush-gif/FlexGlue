@@ -4,7 +4,6 @@
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.cuda import libdevice
 
 _transforms_active = getattr(torch._C, "_are_functorch_transforms_active", None)
 
@@ -20,9 +19,7 @@ def _threshold(
     mean = tl.div_rn(tl.load(sums + row * K + t), rho)
     mean_sq = tl.div_rn(tl.load(square_sums + row * K + t), rho)
     delta = tl.div_rn(1.0 - rho * (mean_sq - mean * mean), rho)
-    tau = mean - libdevice.sqrt_rn(
-        tl.maximum(delta, 0.0, propagate_nan=tl.PropagateNan.ALL)
-    )
+    tau = mean - tl.sqrt_rn(tl.maximum(delta, 0.0, propagate_nan=tl.PropagateNan.ALL))
     support = tl.sum((tau <= y).to(tl.int32), 0)
     # Gather below owns the invalid -1 behavior. Do not read tau[-1] here.
     chosen = tl.sum(tl.where(t == support - 1, tau, 0.0), 0)
@@ -42,6 +39,8 @@ def threshold(ys, *, native):
         or torch.jit.is_scripting()
         or torch.onnx.is_in_onnx_export()
     ):
+        return native(ys)
+    if ys.is_neg():
         return native(ys)
     if (
         torch.autograd.forward_ad.unpack_dual(ys).tangent is not None

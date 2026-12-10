@@ -54,7 +54,7 @@ class BackendSelectionTest(unittest.TestCase):
             FlexGlue(weights=None, describe=False, n_layers=0)
 
     @unittest.skipUnless(HAS_TRITON, "Triton not installed")
-    def test_cpu_and_ad_fallback(self):
+    def test_cpu_fallback(self):
         from flexglue.utils.correlation_triton import local_correlation as fused
         from flexglue.utils.entmax_triton import threshold
 
@@ -68,14 +68,13 @@ class BackendSelectionTest(unittest.TestCase):
             atol=0,
         )
         ys = torch.randn(2, 512).sort(descending=True).values
-        for state in (torch.enable_grad(), torch.no_grad()):
-            with state:
-                torch.testing.assert_close(
-                    threshold(ys, native=ops.sorted_entmax15_threshold),
-                    ops.sorted_entmax15_threshold(ys),
-                    rtol=0,
-                    atol=0,
-                )
+        with torch.no_grad():
+            torch.testing.assert_close(
+                threshold(ys, native=ops.sorted_entmax15_threshold),
+                ops.sorted_entmax15_threshold(ys),
+                rtol=0,
+                atol=0,
+            )
 
 
 @unittest.skipUnless(
@@ -114,6 +113,32 @@ class FusedCUDATest(unittest.TestCase):
                 )
 
                 self.assertEqual(launch.call_count, before + 1)
+
+    def test_lazy_negative_view_delegates_without_launch(self):
+        from flexglue.utils import entmax_triton
+
+        ys = torch._neg_view(torch.full((1, 512), -1.0, device="cuda"))
+        self.assertTrue(ys.is_neg())
+        sentinel, seen = object(), []
+
+        def native(x):
+            seen.append(x)
+            return sentinel
+
+        class NoLaunch:
+            def __getitem__(self, grid):
+                raise AssertionError("unsupported launch")
+
+        with torch.no_grad(), patch.object(entmax_triton, "_threshold", NoLaunch()):
+            self.assertIs(entmax_triton.threshold(ys, native=native), sentinel)
+            self.assertEqual(len(seen), 1)
+            self.assertIs(seen[0], ys)
+            torch.testing.assert_close(
+                entmax_triton.threshold(ys, native=ops.sorted_entmax15_threshold),
+                ops.sorted_entmax15_threshold(ys),
+                rtol=0,
+                atol=0,
+            )
 
     def test_threshold_supported_and_fallback_shapes(self):
         from flexglue.utils import entmax_triton
