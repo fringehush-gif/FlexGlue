@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import torch
@@ -93,6 +95,36 @@ class ReloadTest(unittest.TestCase):
         for k, v in self.model.state_dict().items():
             if k.startswith(("descriptor.", "refiner.")):
                 self.assertTrue(torch.equal(v, before[k]), k)
+
+    def test_unsupported_cpu_copy_preserves_model(self):
+        dtype = getattr(torch, "float4_e2m1fn_x2", None)
+        if dtype is None:
+            self.skipTest("PyTorch has no packed FP4 dtype")
+        key = "heads.2.covisibility.weight"
+        target = self.state[key]
+        source = torch.empty_like(target, dtype=dtype)
+        try:
+            target.clone().copy_(source)
+        except RuntimeError:
+            pass
+        else:
+            self.skipTest("PyTorch supports this FP4 to FP32 copy")
+        original = {k: v.clone() for k, v in self.model.state_dict().items()}
+        owners, heads = self.owners(), self.model.loaded_heads.copy()
+        state = {
+            **self.state,
+            "input_proj.bias": self.state["input_proj.bias"] + 1,
+            key: source,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "checkpoint.pth"
+            torch.save({f"matcher.{k}": v for k, v in state.items()}, checkpoint)
+            with self.assertRaises(RuntimeError):
+                self.model.load_weights(str(checkpoint))
+        self.assertEqual(self.model.loaded_heads, heads)
+        self.assertEqual(self.owners(), owners)
+        for k, v in self.model.state_dict().items():
+            self.assertTrue(torch.equal(v, original[k]), k)
 
     def test_whole_head_may_be_absent(self):
         state = {k: v for k, v in self.state.items() if not k.startswith("heads.1.")}

@@ -869,13 +869,34 @@ class FlexGlue(nn.Module):
                 raise TypeError(
                     f"Weight {k} must be a materialized, non-quantized strided tensor."
                 )
+            target = expected[k]
             # PyTorch accepts a one-dimensional legacy value for a scalar.
-            legacy_scalar = expected[k].ndim == 0 and v.ndim == 1 and v.numel() > 0
-            if not legacy_scalar and v.shape != expected[k].shape:
+            legacy_scalar = target.ndim == 0 and v.ndim == 1 and v.numel() > 0
+            if not legacy_scalar and v.shape != target.shape:
                 raise RuntimeError(
-                    f"size mismatch for {k}: {tuple(v.shape)} != "
-                    f"{tuple(expected[k].shape)}"
+                    f"size mismatch for {k}: {tuple(v.shape)} != {tuple(target.shape)}"
                 )
+            if (
+                type(v) in (torch.Tensor, nn.Parameter)
+                and type(target) is torch.Tensor
+                and v.dtype != target.dtype
+                and v.device.type == target.device.type == "cpu"
+                and v.numel() > 0
+                and target.layout == torch.strided
+                and not target.is_quantized
+                and not v.has_names()
+                and not target.has_names()
+            ):
+                # Test the native CPU copy kernel before writing model parameters.
+                try:
+                    with torch.no_grad():
+                        torch.empty(1, dtype=target.dtype, device=target.device).copy_(
+                            v.as_strided((1,), (1,))
+                        )
+                except RuntimeError as err:
+                    raise RuntimeError(
+                        f"Cannot copy weight {k} from {v.dtype} to {target.dtype}."
+                    ) from err
         ops.load_into_module(
             self,
             state_dict,
