@@ -709,12 +709,19 @@ class FlexGlue(nn.Module):
         """Mutual nearest neighbours of keypoints and predicted points."""
         kpts0, kpts1 = data0["keypoints"], data1["keypoints"]
         if kpts0.shape[1] == 0 or kpts1.shape[1] == 0:
-            return {
-                "matches0": kpts0.new_full(kpts0.shape[:2], -1, dtype=torch.long),
-                "matches1": kpts1.new_full(kpts1.shape[:2], -1, dtype=torch.long),
-                "matching_scores0": pred["confidence0"].new_zeros(kpts0.shape[:2]),
-                "matching_scores1": pred["confidence1"].new_zeros(kpts1.shape[:2]),
-            }
+            dtype = torch.promote_types(
+                pred["confidence0"].dtype, pred["confidence1"].dtype
+            )
+            result = {}
+            for i in (0, 1):
+                confidence = pred[f"confidence{i}"]
+                matches = torch.full_like(confidence, -1, dtype=torch.long)
+                result[f"matches{i}"] = matches
+                # Preserve the zero-gradient connection of rejected scores.
+                result[f"matching_scores{i}"] = torch.where(
+                    matches >= 0, confidence, 0
+                ).to(dtype)
+            return result
         size0, size1 = self.descriptor_size(data0), self.descriptor_size(data1)
         kpts0 = self.to_resized(data0["keypoints"], data0, size0)
         kpts1 = self.to_resized(data1["keypoints"], data1, size1)
