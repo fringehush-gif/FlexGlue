@@ -27,6 +27,21 @@ class KDEContractTest(unittest.TestCase):
                     ops.lattice_kde(points, weights, std)
                 index.assert_not_called()
 
+    def test_lattice_storage_bound_includes_bytes_and_batch(self):
+        for batch, std in (
+            (1, 2.0**-60),
+            (2, 2.0**-58),
+            (1, 4 / (2**63 - 2**20)),
+        ):
+            with self.subTest(batch=batch, std=std), patch.object(
+                torch, "cartesian_prod", side_effect=AssertionError("indexed lattice")
+            ) as index:
+                with self.assertRaisesRegex(ValueError, "unrepresentable lattice"):
+                    ops.lattice_kde(
+                        torch.zeros(batch, 1, 1), torch.ones(batch, 1), std
+                    )
+                index.assert_not_called()
+
     def test_single_point_peak_for_each_coordinate_count(self):
         for dimension in (1, 2, 4):
             with self.subTest(dimension=dimension):
