@@ -287,6 +287,7 @@ def main():
     descriptor = ort.InferenceSession(
         str(get_model("flexglue_descriptor.onnx", args.model_dir)), providers=providers
     )
+    cpu_descriptor = descriptor.get_providers()[0] == "CPUExecutionProvider"
     matcher_path = get_model(matcher_name, args.model_dir)
 
     images, keypoints, features = [], [], []
@@ -301,6 +302,8 @@ def main():
         )
         images.append(image)
         keypoints.append(kpts)
+        if cpu_descriptor and not feats.flags.owndata:
+            feats = feats.copy()
         features.append(feats)
 
     # The descriptor outputs are CPU arrays. Release its session before allocating
