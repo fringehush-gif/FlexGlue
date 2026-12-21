@@ -669,7 +669,7 @@ class FlexGlue(nn.Module):
         data = (data0, data1)
         sizes = None
         is_covisible = context.covisibility_score >= conf.min_covisibility
-        if conf.min_covisibility > 0:
+        if ops.is_set(conf.min_covisibility):
             pred["is_covisible"] = is_covisible
         for i, j in ((0, 1), (1, 0)):
             if f"dense_confidence{i}" not in pred:
@@ -709,12 +709,19 @@ class FlexGlue(nn.Module):
         """Mutual nearest neighbours of keypoints and predicted points."""
         kpts0, kpts1 = data0["keypoints"], data1["keypoints"]
         if kpts0.shape[1] == 0 or kpts1.shape[1] == 0:
-            return {
-                "matches0": kpts0.new_full(kpts0.shape[:2], -1, dtype=torch.long),
-                "matches1": kpts1.new_full(kpts1.shape[:2], -1, dtype=torch.long),
-                "matching_scores0": pred["confidence0"].new_zeros(kpts0.shape[:2]),
-                "matching_scores1": pred["confidence1"].new_zeros(kpts1.shape[:2]),
-            }
+            dtype = torch.promote_types(
+                pred["confidence0"].dtype, pred["confidence1"].dtype
+            )
+            result = {}
+            for i in (0, 1):
+                confidence = pred[f"confidence{i}"]
+                matches = torch.full_like(confidence, -1, dtype=torch.long)
+                result[f"matches{i}"] = matches
+                # Preserve the zero-gradient connection of rejected scores.
+                result[f"matching_scores{i}"] = torch.where(
+                    matches >= 0, confidence, 0
+                ).to(dtype)
+            return result
         size0, size1 = self.descriptor_size(data0), self.descriptor_size(data1)
         kpts0 = self.to_resized(data0["keypoints"], data0, size0)
         kpts1 = self.to_resized(data1["keypoints"], data1, size1)
@@ -869,13 +876,34 @@ class FlexGlue(nn.Module):
                 raise TypeError(
                     f"Weight {k} must be a materialized, non-quantized strided tensor."
                 )
+            target = expected[k]
             # PyTorch accepts a one-dimensional legacy value for a scalar.
-            legacy_scalar = expected[k].ndim == 0 and v.ndim == 1 and v.numel() > 0
-            if not legacy_scalar and v.shape != expected[k].shape:
+            legacy_scalar = target.ndim == 0 and v.ndim == 1 and v.numel() > 0
+            if not legacy_scalar and v.shape != target.shape:
                 raise RuntimeError(
-                    f"size mismatch for {k}: {tuple(v.shape)} != "
-                    f"{tuple(expected[k].shape)}"
+                    f"size mismatch for {k}: {tuple(v.shape)} != {tuple(target.shape)}"
                 )
+            if (
+                type(v) in (torch.Tensor, nn.Parameter)
+                and type(target) is torch.Tensor
+                and v.dtype != target.dtype
+                and v.device.type == target.device.type == "cpu"
+                and v.numel() > 0
+                and target.layout == torch.strided
+                and not target.is_quantized
+                and not any(name is not None for name in getattr(v, "names", ()))
+                and not any(name is not None for name in getattr(target, "names", ()))
+            ):
+                # Test the native CPU copy kernel before writing model parameters.
+                try:
+                    with torch.no_grad():
+                        torch.empty(1, dtype=target.dtype, device=target.device).copy_(
+                            v.as_strided((1,), (1,))
+                        )
+                except RuntimeError as err:
+                    raise RuntimeError(
+                        f"Cannot copy weight {k} from {v.dtype} to {target.dtype}."
+                    ) from err
         ops.load_into_module(
             self,
             state_dict,
