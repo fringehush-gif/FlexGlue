@@ -37,9 +37,7 @@ class KDEContractTest(unittest.TestCase):
                 torch, "cartesian_prod", side_effect=AssertionError("indexed lattice")
             ) as index:
                 with self.assertRaisesRegex(ValueError, "unrepresentable lattice"):
-                    ops.lattice_kde(
-                        torch.zeros(batch, 1, 1), torch.ones(batch, 1), std
-                    )
+                    ops.lattice_kde(torch.zeros(batch, 1, 1), torch.ones(batch, 1), std)
                 index.assert_not_called()
 
     def test_single_point_peak_for_each_coordinate_count(self):
