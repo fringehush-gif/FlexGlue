@@ -39,6 +39,7 @@ import torch
 # Also run from a clone of the repository without installing it.
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 from export import (  # noqa: E402
+    BLOCKED_NN_OPSET,
     DEBUG_OUTPUTS,
     MATCHER_OUTPUTS,
     export_matcher,
@@ -119,6 +120,11 @@ def matcher_options(path: Path):
             for g in graphs
             for node in g.node
         ),
+        blocked_nn=any(
+            node.domain == BLOCKED_NN_OPSET.domain and node.op_type == "blocked_argmin"
+            for g in graphs
+            for node in g.node
+        ),
         early_stop=early_stop,
         early_stop_layers=(
             read_early_stop_layers(graphs, n_layers) if early_stop else []
@@ -145,6 +151,7 @@ def debug_session(matcher, options, providers):
             fp16=options.fp16,
             fused=options.fused,
             debug_outputs=True,
+            blocked_nn=options.blocked_nn,
         )
         session = ort.InferenceSession(str(path), providers=providers)
     print(f"Exported the debug matcher in {time.time() - t:.0f}s")
