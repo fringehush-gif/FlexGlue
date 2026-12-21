@@ -78,6 +78,7 @@ class FlexGlue(nn.Module):
         "kde_balance": True,  # RoMa v2's kde balancing of the sampled matches
         "gemm_nn": True,  # sparse: mutual NN on summed squared distances, much faster
         "exact_nn": False,  # gemm_nn: distances from differences, not one GEMM (exact)
+        "blocked_nn": False,  # eager sparse: bound the nearest-neighbor working set
         "query_chunk_size": 4096,  # points per correspondence-head call, bounds memory
         "weights": WEIGHTS_URL,
     }
@@ -236,7 +237,8 @@ class FlexGlue(nn.Module):
             context, data0, data1, dirs, conf, cycle=not sparse
         )
         if sparse:  # both: mutual nearest neighbors
-            pred.update(self.sparse_matches(pred, data0, data1, conf))
+            blocked = {"blocked_nn": True} if getattr(conf, "blocked_nn", False) else {}
+            pred.update(self.sparse_matches(pred, data0, data1, conf, **blocked))
             pred["keypoints0"], pred["keypoints1"] = (
                 data0["keypoints"],
                 data1["keypoints"],
@@ -706,7 +708,14 @@ class FlexGlue(nn.Module):
         return pred
 
     def sparse_matches(
-        self, pred: dict, data0: dict, data1: dict, conf, *, exact_nearest=None
+        self,
+        pred: dict,
+        data0: dict,
+        data1: dict,
+        conf,
+        *,
+        exact_nearest=None,
+        blocked_nn=False,
     ) -> dict:
         """Mutual nearest neighbours of keypoints and predicted points."""
         kpts0, kpts1 = data0["keypoints"], data1["keypoints"]
@@ -738,8 +747,16 @@ class FlexGlue(nn.Module):
                 m0, m1 = ops.mutual_indices(*exact_nearest(x, y))
             else:
                 sq_dist = ops.sq_dist if conf.exact_nn else ops.sq_dist_gemm
-                m0, m1 = mutual(sq_dist(x, y))
+                if (
+                    blocked_nn
+                    and x.shape[0] * x.shape[1] * y.shape[1] > ops.NN_BLOCK_ENTRIES
+                ):
+                    m0, m1 = ops.blocked_mutual_nn(x, y, sq_dist)
+                else:
+                    m0, m1 = mutual(sq_dist(x, y))
         else:
+            if blocked_nn:
+                raise ValueError("blocked_nn requires gemm_nn.")
             dist = 0.5 * (torch.cdist(p2d0_i1, kpts1) + torch.cdist(kpts0, p2d1_i0))
             m0, m1, dist0, dist1 = mutual(dist, return_distances=True)
             del dist
