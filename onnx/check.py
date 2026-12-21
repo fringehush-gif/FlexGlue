@@ -418,6 +418,7 @@ def main():
             weights=args.weights,
             describe=False,
             n_layers=options.n_layers,
+            blocked_nn=options.blocked_nn,
             mp=None,
             early_stop_layers=options.early_stop_layers if options.early_stop else None,
         )

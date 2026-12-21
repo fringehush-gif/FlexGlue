@@ -557,6 +557,7 @@ class EarlyStopExportTest(unittest.TestCase):
                             *data,
                             sparse=True,
                             exact_nn=True,
+                            blocked_nn=blocked_nn,
                             filter_threshold=0.0,
                             max_distance_px=float("inf"),
                             min_covisibility=0.5,
