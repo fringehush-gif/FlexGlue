@@ -143,6 +143,7 @@ class MatcherFeedTest(unittest.TestCase):
 
         fake_ort = types.SimpleNamespace(InferenceSession=object)
         fake_export = types.SimpleNamespace(
+            BLOCKED_NN_OPSET=types.SimpleNamespace(domain="flexglue.export"),
             DEBUG_OUTPUTS=["p2d0_i1", "confidence0", "p2d1_i0", "confidence1"],
             MATCHER_OUTPUTS=["matches0", "mscores0", "covisibility_score"],
             export_matcher=lambda *a, **kw: None,
