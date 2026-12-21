@@ -393,11 +393,20 @@ def main():
     models = SimpleNamespace(descriptor=None, matcher=None)
     sizes, precision = set(), ""
     if args.descriptor is not None:
-        descriptor = onnx.load(str(args.descriptor), load_external_data=False)
-        sizes.add(input_size(descriptor, "image"))
         sessions.descriptor = ort.InferenceSession(
             str(args.descriptor), providers=providers
         )
+        shape = next(
+            (i.shape for i in sessions.descriptor.get_inputs() if i.name == "image"),
+            None,
+        )
+        if (
+            shape is None
+            or len(shape) != 4
+            or not all(isinstance(n, int) and n > 0 for n in shape[2:])
+        ):
+            raise ValueError("Expected descriptor input 'image' with static H, W.")
+        sizes.add(tuple(shape[2:]))
     if args.matcher is not None:
         options = matcher_options(args.matcher)
         print(f"Matcher options: {vars(options)}")
