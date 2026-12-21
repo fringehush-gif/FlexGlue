@@ -115,6 +115,26 @@ class RejectedSparseGeometryTest(unittest.TestCase):
                     self.run_case(True, exact, 0, 0, float("nan"), blocked=True)
         self.assertEqual(blocked.call_count, 2)
 
+    def test_cpu_exact_tile_budget_and_ties(self):
+        # Two batches, 256 rows per slab, partial final slab, exact distances.
+        gen = torch.Generator().manual_seed(71)
+        x = torch.randn(2, 515, 4, generator=gen)
+        y = torch.randn(2, 2048, 4, generator=gen)
+        x[:, 255] = x[:, 256] = y[:, 17]
+        x[:, -1] = y[:, -1]
+        x[:, 0] = torch.nan
+        y[:, 0] = torch.inf
+        dist = ops.sq_dist(x, y)
+        expected = ops.mutual_nn(
+            dist.nan_to_num_(nan=torch.inf, posinf=torch.inf, neginf=torch.inf)
+        )
+        with patch.object(ops, "sq_dist", wraps=ops.sq_dist) as distance:
+            actual = ops.blocked_mutual_nn(x, y, distance)
+        lengths = [c.args[0].shape[1] for c in distance.call_args_list]
+        self.assertEqual(lengths, [256, 256, 3])
+        for a, b in zip(actual, expected):
+            self.assertTrue(torch.equal(a, b))
+
     def test_blocked_neighbors_keep_the_first_cross_block_tie(self):
         x = torch.tensor([[[0.0], [0.0], [4.0]], [[4.0], [0.0], [0.0]]])
         y = torch.tensor([[[0.0], [2.0], [4.0]]]).expand_as(x)

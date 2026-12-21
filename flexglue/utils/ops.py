@@ -274,7 +274,14 @@ def mutual_indices(m0: torch.Tensor, m1: torch.Tensor) -> tuple:
 
 def blocked_mutual_nn(x: torch.Tensor, y: torch.Tensor, distance) -> tuple:
     """Reduce sparse distances in row blocks, preserving first-index ties."""
-    block_size = max(1, min(2048, NN_BLOCK_ENTRIES // (x.shape[0] * y.shape[1])))
+    entries = NN_BLOCK_ENTRIES
+    if (
+        x.device.type == "cpu"
+        and x.dtype == y.dtype == torch.float32
+        and distance is sq_dist
+    ):
+        entries = min(entries, 1024 * 1024)
+    block_size = max(1, min(2048, entries // (x.shape[0] * y.shape[1])))
     rows = []
     minimum = x.new_full(y.shape[:2], torch.inf)
     columns = torch.zeros(y.shape[:2], device=y.device, dtype=torch.long)
