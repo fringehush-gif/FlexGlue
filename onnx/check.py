@@ -397,10 +397,13 @@ def main():
             str(args.descriptor), providers=providers
         )
         shape = next(
-            (i.shape for i in sessions.descriptor.get_inputs() if i.name == "image"), None
+            (i.shape for i in sessions.descriptor.get_inputs() if i.name == "image"),
+            None,
         )
-        if shape is None or len(shape) != 4 or not all(
-            isinstance(n, int) and n > 0 for n in shape[2:]
+        if (
+            shape is None
+            or len(shape) != 4
+            or not all(isinstance(n, int) and n > 0 for n in shape[2:])
         ):
             raise ValueError("Expected descriptor input 'image' with static H, W.")
         sizes.add(tuple(shape[2:]))
