@@ -83,12 +83,14 @@ import torch
 import torch.nn.functional as F
 from onnx import TensorProto, helper
 from onnx.defs import OpSchema
+from onnxscript import FLOAT, INT64, opset18
 from torch import nn
 
 # Also run from a clone of the repository without installing it.
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 from flexglue import DINOv3Descriptor, FlexGlue  # noqa: E402
 from flexglue.flexglue import WEIGHTS_URL  # noqa: E402
+from flexglue.utils import ops  # noqa: E402
 
 # Minimal schema of ONNX Runtime's contrib MultiHeadAttention operator (only
 # the query/key/value inputs and the output), so that the exporter can emit it.
@@ -159,6 +161,99 @@ def _(x):
 
 def gelu_onnx(x):
     return MSFT_OPSET.Gelu(x)
+
+
+BLOCKED_NN_OPSET = onnxscript.values.Opset("flexglue.export", 1)
+BLOCKED_NN_AREA = 4096 * 4096
+DISTANCE_INF = float("inf")
+
+# Emit a local function call so early-stop staging sees its explicit inputs.
+# The function body is attached when the matcher graph is finalized.
+onnx.defs.register_schema(
+    OpSchema(
+        "blocked_argmin",
+        BLOCKED_NN_OPSET.domain,
+        1,
+        inputs=[
+            OpSchema.FormalParameter("x", "tensor(float)"),
+            OpSchema.FormalParameter("y", "tensor(float)"),
+        ],
+        outputs=[
+            OpSchema.FormalParameter("rows", "tensor(int64)"),
+            OpSchema.FormalParameter("columns", "tensor(int64)"),
+        ],
+    )
+)
+
+
+@onnxscript.script(BLOCKED_NN_OPSET, default_opset=opset18)
+def blocked_argmin(x: FLOAT, y: FLOAT) -> tuple[INT64, INT64]:
+    left_shape = opset18.Shape(x, end=2)
+    right_shape = opset18.Shape(y, end=2)
+    rows = opset18.Gather(left_shape, 1)
+    columns = opset18.Gather(right_shape, 1)
+    a, b, c, d = opset18.Split(x, axis=2, num_outputs=4)
+    if rows * columns <= BLOCKED_NN_AREA:
+        u, v, w, z = opset18.Split(
+            opset18.Transpose(y, perm=[0, 2, 1]), axis=1, num_outputs=4
+        )
+        distance = opset18.Pow(a - u, 2.0) + opset18.Pow(b - v, 2.0)
+        distance = distance + opset18.Pow(c - w, 2.0) + opset18.Pow(d - z, 2.0)
+        distance = opset18.Where(opset18.IsNaN(distance), DISTANCE_INF, distance)
+        row = opset18.ArgMin(distance, axis=2, keepdims=0)
+        col = opset18.ArgMin(distance, axis=1, keepdims=0)
+    else:
+        width = opset18.Max(1, opset18.Min(2048, BLOCKED_NN_AREA / rows))
+        row = opset18.Expand(0, left_shape)
+        col = opset18.Expand(0, right_shape)
+        minimum = opset18.Expand(DISTANCE_INF, left_shape)
+        for i in range((columns + width - 1) / width):
+            start = i * width
+            end = opset18.Min(start + width, columns)
+            tile = opset18.Slice(
+                y, opset18.Unsqueeze(start, [0]), opset18.Unsqueeze(end, [0]), [1]
+            )
+            u, v, w, z = opset18.Split(
+                opset18.Transpose(tile, perm=[0, 2, 1]), axis=1, num_outputs=4
+            )
+            distance = opset18.Pow(a - u, 2.0) + opset18.Pow(b - v, 2.0)
+            distance = distance + opset18.Pow(c - w, 2.0) + opset18.Pow(d - z, 2.0)
+            distance = opset18.Where(opset18.IsNaN(distance), DISTANCE_INF, distance)
+            relative = opset18.ArgMin(distance, axis=2, keepdims=1)
+            value = opset18.Squeeze(
+                opset18.GatherElements(distance, relative, axis=2), [2]
+            )
+            # Ties keep the earlier tile, matching the first-index ArgMin.
+            take = value < minimum
+            row = opset18.Where(take, opset18.Squeeze(relative, [2]) + start, row)
+            minimum = opset18.Where(take, value, minimum)
+            new_columns = opset18.ArgMin(distance, axis=1, keepdims=0)
+            indices = opset18.Expand(
+                opset18.Unsqueeze(opset18.Range(start, end, 1), [0]),
+                opset18.Shape(new_columns),
+            )
+            col = opset18.ScatterElements(col, indices, new_columns, axis=1)
+    return row, col
+
+
+@torch.library.custom_op("flexglue::exact_nn_indices", mutates_args=())
+def exact_nn_indices(
+    x: torch.Tensor, y: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    dist = ops.sq_dist(x, y)
+    dist.nan_to_num_(nan=torch.inf, posinf=torch.inf, neginf=torch.inf)
+    return dist.argmin(2), dist.argmin(1)
+
+
+@exact_nn_indices.register_fake
+def _(x, y):
+    return x.new_empty(x.shape[:2], dtype=torch.int64), y.new_empty(
+        y.shape[:2], dtype=torch.int64
+    )
+
+
+def exact_nn_indices_onnx(x, y):
+    return BLOCKED_NN_OPSET.blocked_argmin(x, y)
 
 
 class FusedGELU(nn.Module):
@@ -232,6 +327,7 @@ class SparseMatcherONNX(nn.Module):
             {"mp": None, "exact_nn": True, "early_stop_decay": None, "refine": False}
         )
         self.debug_outputs = debug_outputs
+        self.blocked_nn = False
         # Cast the transformer layers to float16, including their residual
         # stream and LayerNorms, unlike the autocast of FlexGlue(mp="float16")
         # which keeps these in float32. The readout always runs in float32.
@@ -313,7 +409,13 @@ class SparseMatcherONNX(nn.Module):
         )
         dirs = [(0, 1), (1, 0)]
         pred = m.keypoint_correspondences(context, data0, data1, dirs, conf, False)
-        pred.update(m.sparse_matches(pred, data0, data1, conf))
+        if self.blocked_nn:
+            matches = m.sparse_matches(
+                pred, data0, data1, conf, exact_nearest=exact_nn_indices
+            )
+        else:
+            matches = m.sparse_matches(pred, data0, data1, conf)
+        pred.update(matches)
         outputs = (
             pred["matches0"],
             pred["matching_scores0"],
@@ -719,6 +821,11 @@ def finalize_matcher_graph(path: Path, n_layers: int, stride: int):
             dim = value.type.tensor_type.shape.dim[1]
             dim.Clear()
             dim.dim_param = KEYPOINT_DIMS[value.name]
+    if any(
+        node.domain == BLOCKED_NN_OPSET.domain and node.op_type == "blocked_argmin"
+        for node in model.graph.node
+    ):
+        model.functions.append(blocked_argmin.to_function_proto())
     onnx.checker.check_model(model)
     onnx.save(model, str(path))
 
@@ -732,6 +839,8 @@ def export_matcher(
     fused: bool = True,
     debug_outputs: bool = False,
     early_stop_layers=None,
+    *,
+    blocked_nn: bool = False,
 ):
     """Export a copy of the matcher (the export modifies it in place).
 
@@ -750,6 +859,10 @@ def export_matcher(
         )
     )
     matcher.require_heads((matcher.conf.n_layers, *check_layers))
+    if blocked_nn and (opset != 18 or not matcher.conf.gemm_nn):
+        raise ValueError(
+            "Blocked nearest-neighbor export requires opset 18 and gemm_nn."
+        )
     if check_layers and debug_outputs:
         raise ValueError("debug_outputs cannot be combined with early stopping.")
     if matcher.static_lengths is not None:
@@ -765,6 +878,7 @@ def export_matcher(
         output_names += [f"covisibility_score_layer{k}" for k in check_layers]
     else:
         model = SparseMatcherONNX(matcher, fp16, debug_outputs).eval()
+    model.blocked_nn = blocked_nn
     inputs = dummy_matcher_inputs(size)
     # torch.export specializes size-one dimensions; the graph still accepts N=1.
     n0 = torch.export.Dim("num_keypoints0", min=2, max=65536)
@@ -792,6 +906,7 @@ def export_matcher(
                         multi_head_attention_onnx
                     ),
                     torch.ops.flexglue.gelu.default: gelu_onnx,
+                    torch.ops.flexglue.exact_nn_indices.default: exact_nn_indices_onnx,
                 },
             )
         finalize_matcher_graph(staged, matcher.conf.n_layers, matcher.stride)
@@ -832,7 +947,14 @@ def parse_args():
         action="store_true",
         help="Only export the matcher.",
     )
+    parser.add_argument(
+        "--blocked_nn",
+        action="store_true",
+        help="Bound exact neighbor-search memory for large keypoint sets (opset 18).",
+    )
     args = parser.parse_args()
+    if args.blocked_nn and args.opset != 18:
+        parser.error("--blocked_nn requires ONNX opset 18.")
     args.early_stop_layers = [int(k) for k in args.early_stop_layers.split(",") if k]
     args.matcher_name = (
         "flexglue_matcher"
@@ -869,6 +991,7 @@ def main():
         fp16=args.fp16,
         fused=not args.no_fused_attention,
         early_stop_layers=args.early_stop_layers,
+        blocked_nn=args.blocked_nn,
     )
     print_exported(path, t)
 

@@ -421,10 +421,11 @@ class EarlyStopExportTest(unittest.TestCase):
             (1,),
             {1: 0.001, 3: 0.9},
             ((0.1, 1), (1.0, 3)),
+            blocked_nn=True,
         )
 
     def check_scheduled_early_stops(
-        self, n_layers, schedule, scores, decays, native_default=False
+        self, n_layers, schedule, scores, decays, native_default=False, blocked_nn=False
     ):
         if importlib.util.find_spec("onnxruntime") is None:
             self.skipTest("optional dependency onnxruntime is unavailable")
@@ -461,7 +462,13 @@ class EarlyStopExportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, torch.no_grad():
             path = Path(tmp) / "scheduled.onnx"
             export.export_matcher(
-                model, path, (32, 32), 18, fused=False, early_stop_layers=schedule
+                model,
+                path,
+                (32, 32),
+                18,
+                fused=False,
+                early_stop_layers=schedule,
+                blocked_nn=blocked_nn,
             )
             self.assertEqual(list(Path(tmp).iterdir()), [path])
             check_path = Path(__file__).resolve().parents[1] / "onnx" / "check.py"
@@ -475,7 +482,15 @@ class EarlyStopExportTest(unittest.TestCase):
                 ):
                     spec.loader.exec_module(check)
             graph_model = onnx.load(str(path))
-            self.assertEqual(check.matcher_options(path).n_layers, n_layers)
+            options = check.matcher_options(path)
+            self.assertEqual(options.n_layers, n_layers)
+            self.assertEqual(options.blocked_nn, blocked_nn)
+            if blocked_nn:
+                with patch.object(
+                    check, "export_matcher", wraps=check.export_matcher
+                ) as debug_export:
+                    check.debug_session(model, options, ["CPUExecutionProvider"])
+                self.assertTrue(debug_export.call_args.kwargs["blocked_nn"])
             self.assertTrue(
                 all(
                     not tensor.external_data for tensor in graph_model.graph.initializer
