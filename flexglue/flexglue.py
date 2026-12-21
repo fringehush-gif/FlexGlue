@@ -891,8 +891,8 @@ class FlexGlue(nn.Module):
                 and v.numel() > 0
                 and target.layout == torch.strided
                 and not target.is_quantized
-                and not v.has_names()
-                and not target.has_names()
+                and not any(name is not None for name in getattr(v, "names", ()))
+                and not any(name is not None for name in getattr(target, "names", ()))
             ):
                 # Test the native CPU copy kernel before writing model parameters.
                 try:
